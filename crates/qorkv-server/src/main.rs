@@ -1,0 +1,133 @@
+#![forbid(unsafe_code)]
+
+use clap::Parser;
+use qorkv_core::engine::{EngineConfig, QorkvEngine, DEFAULT_SHARDS};
+use qorkv_core::security::TenantConfig;
+use serde::Deserialize;
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::net::TcpListener;
+
+#[derive(Parser, Debug)]
+#[command(
+    name = "qorkv-server",
+    about = "QorKV Low-RAM Hybrid Zero-Trust In-Memory Server"
+)]
+struct Cli {
+    #[arg(short, long, default_value = "config/qorkv.example.toml")]
+    config: PathBuf,
+}
+
+#[derive(Debug, Deserialize)]
+struct ServerConfigFile {
+    #[serde(default = "default_resp_bind")]
+    resp_bind: String,
+    #[serde(default = "default_binary_bind")]
+    binary_bind: String,
+    #[serde(default = "default_metrics_bind")]
+    metrics_bind: String,
+    #[serde(default = "default_shards")]
+    shards: usize,
+    #[serde(default = "default_disk_dir")]
+    disk_dir: PathBuf,
+    #[serde(default = "default_enable_wal")]
+    enable_wal: bool,
+    #[serde(default)]
+    tls: Option<qorkv_server::tls::TlsConfigFile>,
+    #[serde(default)]
+    replication: Option<qorkv_server::replication_client::ReplicationConfig>,
+    tenants: Vec<TenantConfig>,
+}
+
+fn default_resp_bind() -> String {
+    "127.0.0.1:6381".to_string()
+}
+fn default_binary_bind() -> String {
+    "127.0.0.1:6382".to_string()
+}
+fn default_metrics_bind() -> String {
+    "127.0.0.1:9121".to_string()
+}
+fn default_shards() -> usize {
+    DEFAULT_SHARDS
+}
+fn default_disk_dir() -> PathBuf {
+    PathBuf::from("./qorkv_data")
+}
+fn default_enable_wal() -> bool {
+    true
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let cli = Cli::parse();
+    let raw = std::fs::read_to_string(&cli.config)?;
+    let cfg: ServerConfigFile = toml::from_str(&raw)?;
+
+    let engine = Arc::new(QorkvEngine::new(EngineConfig {
+        shards: cfg.shards,
+        disk_dir: cfg.disk_dir,
+        enable_wal: cfg.enable_wal,
+        tenants: cfg.tenants,
+    })?);
+
+    let tls_acceptor = match &cfg.tls {
+        Some(tls_cfg) => Some(
+            qorkv_server::tls::build_tls_acceptor(tls_cfg)
+                .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?,
+        ),
+        None => None,
+    };
+
+    let resp_listener = TcpListener::bind(&cfg.resp_bind).await?;
+    let bin_listener = TcpListener::bind(&cfg.binary_bind).await?;
+    let metrics_listener = TcpListener::bind(&cfg.metrics_bind).await?;
+
+    let tls_mode = if cfg
+        .tls
+        .as_ref()
+        .and_then(|t| t.client_ca_path.as_ref())
+        .is_some()
+    {
+        "TLS 1.3 + mTLS"
+    } else if tls_acceptor.is_some() {
+        "TLS 1.3"
+    } else {
+        "Plain TCP (dev)"
+    };
+
+    let role_label = if let Some(repl_cfg) = cfg.replication {
+        qorkv_server::replication_client::spawn_replica_sync(Arc::clone(&engine), repl_cfg);
+        "Replica (Read-Only)"
+    } else {
+        "Primary"
+    };
+
+    println!(
+        "QorKV v1.0 ({}, {}) listening — RESP: {} | Native Binary: {} | Studio UI: http://{}/studio | Metrics: http://{}/metrics",
+        role_label, tls_mode, cfg.resp_bind, cfg.binary_bind, cfg.metrics_bind, cfg.metrics_bind
+    );
+
+    // Background Segcache O(expired_buckets) TTL sweeper (runs every 5s across all tenants)
+    let sweeper_engine = Arc::clone(&engine);
+    tokio::spawn(async move {
+        let mut interval = tokio::time::interval(std::time::Duration::from_secs(5));
+        loop {
+            interval.tick().await;
+            for tid in sweeper_engine.tenant_ids() {
+                let _ = sweeper_engine.sweep_expired_buckets(tid);
+            }
+        }
+    });
+
+    tokio::select! {
+        _ = qorkv_server::serve_resp_listener_with_tls(Arc::clone(&engine), resp_listener, tls_acceptor.clone()) => {}
+        _ = qorkv_server::serve_binary_listener_with_tls(Arc::clone(&engine), bin_listener, tls_acceptor) => {}
+        _ = qorkv_server::serve_metrics_listener(Arc::clone(&engine), metrics_listener) => {}
+        _ = tokio::signal::ctrl_c() => {
+            println!("Shutting down QorKV cleanly...");
+        }
+    }
+
+    Ok(())
+}

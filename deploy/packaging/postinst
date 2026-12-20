@@ -1,0 +1,24 @@
+#!/bin/sh
+set -e
+
+if ! getent group qorkv >/dev/null 2>&1; then
+    groupadd --system qorkv 2>/dev/null || addgroup --system qorkv 2>/dev/null || true
+fi
+
+if ! id -u qorkv >/dev/null 2>&1; then
+    useradd --system --gid qorkv --home-dir /var/lib/qorkv --shell /usr/sbin/nologin qorkv 2>/dev/null \
+        || adduser --system --ingroup qorkv --home /var/lib/qorkv --no-create-home qorkv 2>/dev/null || true
+fi
+
+mkdir -p /var/lib/qorkv /etc/qorkv
+chown -R qorkv:qorkv /var/lib/qorkv
+chmod 0750 /var/lib/qorkv
+if [ -f /etc/qorkv/qorkv.toml ]; then
+    chown root:qorkv /etc/qorkv/qorkv.toml
+    chmod 0640 /etc/qorkv/qorkv.toml
+fi
+
+if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload || true
+    systemctl enable qorkv.service || true
+fi

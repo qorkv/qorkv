@@ -1,0 +1,215 @@
+name: QorKV Multi-OS Release, Docker, APT & YUM Publisher
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  packages: write
+  pages: write
+  id-token: write
+
+jobs:
+  build-binaries:
+    name: Build Release (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            archive: tar.gz
+            package_linux: true
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+            archive: tar.gz
+            package_linux: true
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            archive: tar.gz
+            package_linux: false
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            archive: zip
+            package_linux: false
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build qorkv-server and qorkv-bench
+        run: cargo build --release --target ${{ matrix.target }} -p qorkv-server -p qorkv-bench
+
+      - name: Package tar.gz archive (Unix)
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          mkdir -p dist
+          tar -czf "dist/qorkv-${{ matrix.target }}.tar.gz" \
+            -C "target/${{ matrix.target }}/release" qorkv-server qorkv-bench \
+            -C "${{ github.workspace }}" README.md LICENSE config/qorkv.example.toml
+
+      - name: Package zip archive (Windows)
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          Compress-Archive -Path `
+            "target/${{ matrix.target }}/release/qorkv-server.exe", `
+            "target/${{ matrix.target }}/release/qorkv-bench.exe", `
+            "README.md", "LICENSE", "config/qorkv.example.toml" `
+            -DestinationPath "dist/qorkv-${{ matrix.target }}.zip"
+
+      - name: Build Debian (.deb) and RPM (.rpm) packages
+        if: matrix.package_linux == true
+        shell: bash
+        run: |
+          cargo install cargo-deb cargo-generate-rpm --locked
+          cargo deb -p qorkv-server --target ${{ matrix.target }} --no-build --output dist/
+          cargo generate-rpm -p crates/qorkv-server --target ${{ matrix.target }} -o dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.target }}
+          path: dist/*
+
+  publish-github-release:
+    name: Publish GitHub Release & SHA256SUMS
+    needs: build-binaries
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS.txt
+        run: |
+          cd artifacts
+          sha256sum * > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: artifacts/*
+
+  publish-docker-ghcr:
+    name: Publish Multi-Arch Docker Image (GHCR)
+    needs: build-binaries
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - uses: docker/metadata-action@v5
+        id: meta
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=raw,value=latest,enable={{is_default_branch}}
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+
+  # Option A: Free GitHub Pages APT (apt-get) & YUM/DNF (yum/dnf) Repository
+  publish-apt-yum-pages:
+    name: Option A — Publish APT & YUM Repo to GitHub Pages
+    needs: build-binaries
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Install dpkg-dev and createrepo-c
+        run: sudo apt-get update && sudo apt-get install -y dpkg-dev createrepo-c gnupg
+
+      - name: Build APT and YUM/DNF repository indexes
+        run: |
+          mkdir -p site/apt/pool/main site/rpm
+          cp artifacts/*.deb site/apt/pool/main/ 2>/dev/null || true
+          cp artifacts/*.rpm site/rpm/ 2>/dev/null || true
+
+          # APT index
+          (cd site/apt && dpkg-scanpackages --multiversion pool/main > Packages && gzip -k -f Packages)
+          cat <<'EOF' > site/apt/Release
+          Origin: QorKV
+          Label: QorKV Official APT Repository
+          Suite: stable
+          Codename: stable
+          Architectures: amd64 arm64
+          Components: main
+          Description: Official APT repository for QorKV
+          EOF
+
+          # YUM/DNF index
+          createrepo_c site/rpm
+
+          # Optional GPG signing when GPG_PRIVATE_KEY secret is configured
+          if [ -n "${{ secrets.GPG_PRIVATE_KEY }}" ]; then
+            echo "${{ secrets.GPG_PRIVATE_KEY }}" | gpg --batch --import
+            gpg --armor --export > site/gpg.key
+            gpg --batch --yes --detach-sign -o site/apt/Release.gpg site/apt/Release
+            gpg --batch --yes --clearsign -o site/apt/InRelease site/apt/Release
+            gpg --batch --yes --detach-sign --armor -o site/rpm/repodata/repomd.xml.asc site/rpm/repodata/repomd.xml
+          fi
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v4
+
+  # Option B: Optional Cloudsmith Mirror (auto-activates when CLOUDSMITH_API_KEY secret is added)
+  publish-cloudsmith-mirror:
+    name: Option B — Push .deb & .rpm to Cloudsmith
+    needs: build-binaries
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Upload packages to Cloudsmith (if configured)
+        env:
+          CLOUDSMITH_API_KEY: ${{ secrets.CLOUDSMITH_API_KEY }}
+          CLOUDSMITH_REPO: ${{ vars.CLOUDSMITH_REPO }}
+        run: |
+          if [ -z "$CLOUDSMITH_API_KEY" ] || [ -z "$CLOUDSMITH_REPO" ]; then
+            echo "CLOUDSMITH_API_KEY or CLOUDSMITH_REPO not configured; skipping Option B mirror."
+            exit 0
+          fi
+          pip install --upgrade cloudsmith-cli
+          for f in artifacts/*.deb; do
+            [ -f "$f" ] && cloudsmith push deb "$CLOUDSMITH_REPO/any-distro/any-version" "$f"
+          done
+          for f in artifacts/*.rpm; do
+            [ -f "$f" ] && cloudsmith push rpm "$CLOUDSMITH_REPO/any-distro/any-version" "$f"
+          done

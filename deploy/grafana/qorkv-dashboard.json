@@ -1,0 +1,40 @@
+{
+  "title": "QorKV — Multi-Tenant Hybrid Cache & State Overview",
+  "uid": "qorkv-overview-v1",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "10s",
+  "panels": [
+    {
+      "id": 1,
+      "type": "timeseries",
+      "title": "Tenant Hot RAM Usage (Bytes)",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 },
+      "targets": [{ "expr": "qorkv_tenant_ram_bytes", "legendFormat": "{{tenant}}" }]
+    },
+    {
+      "id": 2,
+      "type": "timeseries",
+      "title": "Tenant Warm Disk Slab Usage (Bytes)",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 },
+      "targets": [{ "expr": "qorkv_tenant_disk_bytes", "legendFormat": "{{tenant}}" }]
+    },
+    {
+      "id": 3,
+      "type": "timeseries",
+      "title": "Operations / sec (QPS) by Tenant",
+      "gridPos": { "h": 8, "w": 12, "x": 0, "y": 8 },
+      "targets": [{ "expr": "rate(qorkv_tenant_ops_total[1m])", "legendFormat": "{{tenant}}" }]
+    },
+    {
+      "id": 4,
+      "type": "timeseries",
+      "title": "Hybrid Spill vs Promote Rate",
+      "gridPos": { "h": 8, "w": 12, "x": 12, "y": 8 },
+      "targets": [
+        { "expr": "rate(qorkv_tenant_spilled_keys_total[1m])", "legendFormat": "spilled {{tenant}}" },
+        { "expr": "rate(qorkv_tenant_promoted_keys_total[1m])", "legendFormat": "promoted {{tenant}}" }
+      ]
+    }
+  ]
+}

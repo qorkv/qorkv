@@ -1,0 +1,243 @@
+#![forbid(unsafe_code)]
+
+pub mod binary;
+pub mod resp;
+
+use thiserror::Error;
+
+pub const DEFAULT_MAX_FRAME_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Debug, Error)]
+pub enum ProtoError {
+    #[error("frame exceeds max allowed size ({0} bytes)")]
+    FrameTooLarge(usize),
+    #[error("malformed protocol frame: {0}")]
+    Malformed(String),
+    #[error("unknown or unsupported command: {0}")]
+    UnknownCommand(String),
+    #[error("wrong number of arguments for '{0}'")]
+    WrongArity(String),
+    #[error("messagepack codec error: {0}")]
+    MsgPack(String),
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum Command {
+    Ping(Option<String>),
+    Auth {
+        tenant: Option<String>,
+        token: String,
+    },
+    Get {
+        key: String,
+    },
+    Set {
+        key: String,
+        value: Vec<u8>,
+        ttl_ms: Option<u64>,
+        nx: bool,
+    },
+    Del {
+        keys: Vec<String>,
+    },
+    Exists {
+        key: String,
+    },
+    Expire {
+        key: String,
+        ttl_ms: u64,
+    },
+    Ttl {
+        key: String,
+    },
+    Incr {
+        key: String,
+        by: i64,
+    },
+    MGet {
+        keys: Vec<String>,
+    },
+    HGet {
+        key: String,
+        field: String,
+    },
+    HSet {
+        key: String,
+        field: String,
+        value: Vec<u8>,
+    },
+    HGetAll {
+        key: String,
+    },
+    HIncrBy {
+        key: String,
+        field: String,
+        by: i64,
+    },
+    ZAdd {
+        key: String,
+        score: f64,
+        member: String,
+    },
+    ZRange {
+        key: String,
+        start: isize,
+        stop: isize,
+    },
+    ZScore {
+        key: String,
+        member: String,
+    },
+    ZRem {
+        key: String,
+        member: String,
+    },
+    BfAdd {
+        key: String,
+        item: Vec<u8>,
+    },
+    BfExists {
+        key: String,
+        item: Vec<u8>,
+    },
+    QorEpochBump {
+        scope: String,
+    },
+    QorIdempotent {
+        key: String,
+        value: Vec<u8>,
+        ttl_ms: u64,
+    },
+    QorCompact,
+    QorRekey {
+        new_key_hex: String,
+    },
+    QorSweep,
+    QorSave,
+    QorReplPull {
+        offset: u64,
+        limit: usize,
+    },
+    QorReplInfo,
+    QorDocPut {
+        collection: String,
+        id: String,
+        json: Vec<u8>,
+    },
+    QorDocDel {
+        collection: String,
+        id: String,
+    },
+    QorIndexCreate {
+        collection: String,
+        field: String,
+    },
+    QorQuery {
+        sql: String,
+    },
+    QorRateLimit {
+        key: String,
+        limit: u64,
+        window_ms: u64,
+    },
+    VecSet {
+        index: String,
+        id: String,
+        vector: String,
+        meta: Option<Vec<u8>>,
+    },
+    VecDel {
+        index: String,
+        id: String,
+    },
+    VecSearch {
+        index: String,
+        vector: String,
+        top_k: usize,
+    },
+    VecInfo {
+        index: String,
+    },
+    QorAuditVerify,
+    QorMetrics,
+    QorHotKeys {
+        top_n: usize,
+    },
+    LPush {
+        key: String,
+        values: Vec<Vec<u8>>,
+    },
+    RPush {
+        key: String,
+        values: Vec<Vec<u8>>,
+    },
+    LPop {
+        key: String,
+    },
+    RPop {
+        key: String,
+    },
+    LRange {
+        key: String,
+        start: isize,
+        stop: isize,
+    },
+    LLen {
+        key: String,
+    },
+    SAdd {
+        key: String,
+        members: Vec<String>,
+    },
+    SRem {
+        key: String,
+        members: Vec<String>,
+    },
+    SMembers {
+        key: String,
+    },
+    SIsMember {
+        key: String,
+        member: String,
+    },
+    SCard {
+        key: String,
+    },
+    PfAdd {
+        key: String,
+        items: Vec<Vec<u8>>,
+    },
+    PfCount {
+        key: String,
+    },
+    Scan {
+        cursor: usize,
+        pattern: Option<String>,
+        count: usize,
+    },
+    Publish {
+        channel: String,
+        payload: Vec<u8>,
+    },
+    Subscribe {
+        channels: Vec<String>,
+    },
+    Unsubscribe {
+        channels: Vec<String>,
+    },
+    Multi,
+    Exec,
+    Discard,
+    FlushDb,
+    Info,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reply {
+    Simple(String),
+    Error(String),
+    Integer(i64),
+    Bulk(Vec<u8>),
+    Nil,
+    Array(Vec<Reply>),
+}

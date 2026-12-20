@@ -1,0 +1,829 @@
+use crate::{Command, ProtoError, Reply};
+use bytes::{Buf, BytesMut};
+
+/// Streaming RESP2/RESP3 array command parser. Returns Ok(None) if buffer has an incomplete frame.
+pub fn try_parse_command(
+    buf: &mut BytesMut,
+    max_frame_bytes: usize,
+) -> Result<Option<Command>, ProtoError> {
+    if buf.is_empty() {
+        return Ok(None);
+    }
+    if buf.len() > max_frame_bytes {
+        return Err(ProtoError::FrameTooLarge(max_frame_bytes));
+    }
+
+    if buf[0] != b'*' {
+        // Support inline PING/QUIT for redis-cli / telnet convenience
+        if let Some(pos) = find_crlf(buf, 0) {
+            let line = String::from_utf8_lossy(&buf[..pos]).trim().to_string();
+            buf.advance(pos + 2);
+            let parts: Vec<Vec<u8>> = line
+                .split_whitespace()
+                .map(|s| s.as_bytes().to_vec())
+                .collect();
+            if parts.is_empty() {
+                return Ok(None);
+            }
+            return parse_args(parts).map(Some);
+        }
+        return Ok(None);
+    }
+
+    let Some(first_crlf) = find_crlf(buf, 1) else {
+        return Ok(None);
+    };
+    let count_str = std::str::from_utf8(&buf[1..first_crlf])
+        .map_err(|_| ProtoError::Malformed("non-utf8 array length".to_string()))?;
+    let arg_count: usize = count_str
+        .parse()
+        .map_err(|_| ProtoError::Malformed("invalid array length".to_string()))?;
+    if arg_count == 0 || arg_count > 10_000 {
+        return Err(ProtoError::Malformed("invalid argument count".to_string()));
+    }
+
+    let mut cursor = first_crlf + 2;
+    let mut args = Vec::with_capacity(arg_count);
+
+    for _ in 0..arg_count {
+        if cursor >= buf.len() {
+            return Ok(None);
+        }
+        if buf[cursor] != b'$' {
+            return Err(ProtoError::Malformed(
+                "expected bulk string '$'".to_string(),
+            ));
+        }
+        let Some(len_crlf) = find_crlf(buf, cursor + 1) else {
+            return Ok(None);
+        };
+        let len_str = std::str::from_utf8(&buf[cursor + 1..len_crlf])
+            .map_err(|_| ProtoError::Malformed("non-utf8 bulk length".to_string()))?;
+        let bulk_len: usize = len_str
+            .parse()
+            .map_err(|_| ProtoError::Malformed("invalid bulk length".to_string()))?;
+        if bulk_len > max_frame_bytes {
+            return Err(ProtoError::FrameTooLarge(max_frame_bytes));
+        }
+
+        let data_start = len_crlf + 2;
+        let data_end = data_start + bulk_len;
+        if buf.len() < data_end + 2 {
+            return Ok(None);
+        }
+        if &buf[data_end..data_end + 2] != b"\r\n" {
+            return Err(ProtoError::Malformed(
+                "missing bulk trailing CRLF".to_string(),
+            ));
+        }
+        args.push(buf[data_start..data_end].to_vec());
+        cursor = data_end + 2;
+    }
+
+    buf.advance(cursor);
+    parse_args(args).map(Some)
+}
+
+pub fn encode_reply(reply: &Reply) -> Vec<u8> {
+    let mut out = Vec::new();
+    encode_reply_into(reply, &mut out);
+    out
+}
+
+/// Zero-allocation pipelined encoder that appends directly into a reusable `BytesMut` buffer.
+pub fn encode_reply_bytes(reply: &Reply, out: &mut BytesMut) {
+    use bytes::BufMut;
+    match reply {
+        Reply::Simple(s) => {
+            out.put_u8(b'+');
+            out.put_slice(s.as_bytes());
+            out.put_slice(b"\r\n");
+        }
+        Reply::Error(e) => {
+            out.put_u8(b'-');
+            out.put_slice(e.as_bytes());
+            out.put_slice(b"\r\n");
+        }
+        Reply::Integer(n) => {
+            out.put_u8(b':');
+            out.put_slice(n.to_string().as_bytes());
+            out.put_slice(b"\r\n");
+        }
+        Reply::Nil => {
+            out.put_slice(b"$-1\r\n");
+        }
+        Reply::Bulk(b) => {
+            out.put_u8(b'$');
+            out.put_slice(b.len().to_string().as_bytes());
+            out.put_slice(b"\r\n");
+            out.put_slice(b);
+            out.put_slice(b"\r\n");
+        }
+        Reply::Array(items) => {
+            out.put_u8(b'*');
+            out.put_slice(items.len().to_string().as_bytes());
+            out.put_slice(b"\r\n");
+            for item in items {
+                encode_reply_bytes(item, out);
+            }
+        }
+    }
+}
+
+fn encode_reply_into(reply: &Reply, out: &mut Vec<u8>) {
+    match reply {
+        Reply::Simple(s) => {
+            out.push(b'+');
+            out.extend_from_slice(s.as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+        Reply::Error(e) => {
+            out.push(b'-');
+            out.extend_from_slice(e.as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+        Reply::Integer(n) => {
+            out.push(b':');
+            out.extend_from_slice(n.to_string().as_bytes());
+            out.extend_from_slice(b"\r\n");
+        }
+        Reply::Nil => {
+            out.extend_from_slice(b"$-1\r\n");
+        }
+        Reply::Bulk(b) => {
+            out.push(b'$');
+            out.extend_from_slice(b.len().to_string().as_bytes());
+            out.extend_from_slice(b"\r\n");
+            out.extend_from_slice(b);
+            out.extend_from_slice(b"\r\n");
+        }
+        Reply::Array(items) => {
+            out.push(b'*');
+            out.extend_from_slice(items.len().to_string().as_bytes());
+            out.extend_from_slice(b"\r\n");
+            for item in items {
+                encode_reply_into(item, out);
+            }
+        }
+    }
+}
+
+fn find_crlf(buf: &[u8], start: usize) -> Option<usize> {
+    if start + 1 >= buf.len() {
+        return None;
+    }
+    (start..buf.len() - 1).find(|&i| buf[i] == b'\r' && buf[i + 1] == b'\n')
+}
+
+fn as_str(bytes: &[u8]) -> Result<String, ProtoError> {
+    String::from_utf8(bytes.to_vec())
+        .map_err(|_| ProtoError::Malformed("expected UTF-8 string".to_string()))
+}
+
+fn parse_args(args: Vec<Vec<u8>>) -> Result<Command, ProtoError> {
+    let cmd = as_str(&args[0])?.to_uppercase();
+    match cmd.as_str() {
+        "PING" => Ok(Command::Ping(
+            args.get(1).map(|b| String::from_utf8_lossy(b).to_string()),
+        )),
+        "AUTH" => match args.len() {
+            2 => Ok(Command::Auth {
+                tenant: None,
+                token: as_str(&args[1])?,
+            }),
+            3 => Ok(Command::Auth {
+                tenant: Some(as_str(&args[1])?),
+                token: as_str(&args[2])?,
+            }),
+            _ => Err(ProtoError::WrongArity("AUTH".to_string())),
+        },
+        "GET" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("GET".to_string()));
+            }
+            Ok(Command::Get {
+                key: as_str(&args[1])?,
+            })
+        }
+        "SET" => {
+            if args.len() < 3 {
+                return Err(ProtoError::WrongArity("SET".to_string()));
+            }
+            let key = as_str(&args[1])?;
+            let value = args[2].clone();
+            let mut ttl_ms = None;
+            let mut nx = false;
+            let mut i = 3;
+            while i < args.len() {
+                let flag = as_str(&args[i])?.to_uppercase();
+                match flag.as_str() {
+                    "EX" if i + 1 < args.len() => {
+                        let secs: u64 = as_str(&args[i + 1])?
+                            .parse()
+                            .map_err(|_| ProtoError::Malformed("invalid EX seconds".to_string()))?;
+                        ttl_ms = Some(secs.saturating_mul(1000));
+                        i += 2;
+                    }
+                    "PX" if i + 1 < args.len() => {
+                        let ms: u64 = as_str(&args[i + 1])?
+                            .parse()
+                            .map_err(|_| ProtoError::Malformed("invalid PX ms".to_string()))?;
+                        ttl_ms = Some(ms);
+                        i += 2;
+                    }
+                    "NX" => {
+                        nx = true;
+                        i += 1;
+                    }
+                    _ => {
+                        return Err(ProtoError::Malformed(format!(
+                            "unsupported SET option: {flag}"
+                        )))
+                    }
+                }
+            }
+            Ok(Command::Set {
+                key,
+                value,
+                ttl_ms,
+                nx,
+            })
+        }
+        "SETEX" => {
+            if args.len() != 4 {
+                return Err(ProtoError::WrongArity("SETEX".to_string()));
+            }
+            let secs: u64 = as_str(&args[2])?
+                .parse()
+                .map_err(|_| ProtoError::Malformed("invalid SETEX seconds".to_string()))?;
+            Ok(Command::Set {
+                key: as_str(&args[1])?,
+                value: args[3].clone(),
+                ttl_ms: Some(secs.saturating_mul(1000)),
+                nx: false,
+            })
+        }
+        "DEL" => {
+            if args.len() < 2 {
+                return Err(ProtoError::WrongArity("DEL".to_string()));
+            }
+            let keys = args[1..]
+                .iter()
+                .map(|b| as_str(b))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Command::Del { keys })
+        }
+        "EXISTS" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("EXISTS".to_string()));
+            }
+            Ok(Command::Exists {
+                key: as_str(&args[1])?,
+            })
+        }
+        "EXPIRE" => {
+            if args.len() != 3 {
+                return Err(ProtoError::WrongArity("EXPIRE".to_string()));
+            }
+            let secs: u64 = as_str(&args[2])?
+                .parse()
+                .map_err(|_| ProtoError::Malformed("invalid EXPIRE seconds".to_string()))?;
+            Ok(Command::Expire {
+                key: as_str(&args[1])?,
+                ttl_ms: secs.saturating_mul(1000),
+            })
+        }
+        "TTL" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("TTL".to_string()));
+            }
+            Ok(Command::Ttl {
+                key: as_str(&args[1])?,
+            })
+        }
+        "INCR" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("INCR".to_string()));
+            }
+            Ok(Command::Incr {
+                key: as_str(&args[1])?,
+                by: 1,
+            })
+        }
+        "INCRBY" => {
+            if args.len() != 3 {
+                return Err(ProtoError::WrongArity("INCRBY".to_string()));
+            }
+            let by: i64 = as_str(&args[2])?
+                .parse()
+                .map_err(|_| ProtoError::Malformed("invalid INCRBY delta".to_string()))?;
+            Ok(Command::Incr {
+                key: as_str(&args[1])?,
+                by,
+            })
+        }
+        "MGET" => {
+            if args.len() < 2 {
+                return Err(ProtoError::WrongArity("MGET".to_string()));
+            }
+            let keys = args[1..]
+                .iter()
+                .map(|b| as_str(b))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Command::MGet { keys })
+        }
+        "HGET" => {
+            if args.len() != 3 {
+                return Err(ProtoError::WrongArity("HGET".to_string()));
+            }
+            Ok(Command::HGet {
+                key: as_str(&args[1])?,
+                field: as_str(&args[2])?,
+            })
+        }
+        "HSET" => {
+            if args.len() != 4 {
+                return Err(ProtoError::WrongArity("HSET".to_string()));
+            }
+            Ok(Command::HSet {
+                key: as_str(&args[1])?,
+                field: as_str(&args[2])?,
+                value: args[3].clone(),
+            })
+        }
+        "HGETALL" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("HGETALL".to_string()));
+            }
+            Ok(Command::HGetAll {
+                key: as_str(&args[1])?,
+            })
+        }
+        "HINCRBY" => {
+            if args.len() != 4 {
+                return Err(ProtoError::WrongArity("HINCRBY".to_string()));
+            }
+            let by: i64 = as_str(&args[3])?
+                .parse()
+                .map_err(|_| ProtoError::Malformed("invalid HINCRBY delta".to_string()))?;
+            Ok(Command::HIncrBy {
+                key: as_str(&args[1])?,
+                field: as_str(&args[2])?,
+                by,
+            })
+        }
+        "ZADD" => {
+            if args.len() != 4 {
+                return Err(ProtoError::WrongArity("ZADD".to_string()));
+            }
+            let score: f64 = as_str(&args[2])?
+                .parse()
+                .map_err(|_| ProtoError::Malformed("invalid ZADD score".to_string()))?;
+            Ok(Command::ZAdd {
+                key: as_str(&args[1])?,
+                score,
+                member: as_str(&args[3])?,
+            })
+        }
+        "ZRANGE" => {
+            if args.len() != 4 {
+                return Err(ProtoError::WrongArity("ZRANGE".to_string()));
+            }
+            let start: isize = as_str(&args[2])?
+                .parse()
+                .map_err(|_| ProtoError::Malformed("invalid ZRANGE start".to_string()))?;
+            let stop: isize = as_str(&args[3])?
+                .parse()
+                .map_err(|_| ProtoError::Malformed("invalid ZRANGE stop".to_string()))?;
+            Ok(Command::ZRange {
+                key: as_str(&args[1])?,
+                start,
+                stop,
+            })
+        }
+        "ZSCORE" => {
+            if args.len() != 3 {
+                return Err(ProtoError::WrongArity("ZSCORE".to_string()));
+            }
+            Ok(Command::ZScore {
+                key: as_str(&args[1])?,
+                member: as_str(&args[2])?,
+            })
+        }
+        "ZREM" => {
+            if args.len() != 3 {
+                return Err(ProtoError::WrongArity("ZREM".to_string()));
+            }
+            Ok(Command::ZRem {
+                key: as_str(&args[1])?,
+                member: as_str(&args[2])?,
+            })
+        }
+        "BF.ADD" => {
+            if args.len() != 3 {
+                return Err(ProtoError::WrongArity("BF.ADD".to_string()));
+            }
+            Ok(Command::BfAdd {
+                key: as_str(&args[1])?,
+                item: args[2].clone(),
+            })
+        }
+        "BF.EXISTS" => {
+            if args.len() != 3 {
+                return Err(ProtoError::WrongArity("BF.EXISTS".to_string()));
+            }
+            Ok(Command::BfExists {
+                key: as_str(&args[1])?,
+                item: args[2].clone(),
+            })
+        }
+        "QOR.EPOCH.BUMP" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("QOR.EPOCH.BUMP".to_string()));
+            }
+            Ok(Command::QorEpochBump {
+                scope: as_str(&args[1])?,
+            })
+        }
+        "QOR.IDEMPOTENT" => {
+            if args.len() != 4 {
+                return Err(ProtoError::WrongArity("QOR.IDEMPOTENT".to_string()));
+            }
+            let secs: u64 = as_str(&args[3])?
+                .parse()
+                .map_err(|_| ProtoError::Malformed("invalid QOR.IDEMPOTENT ttl".to_string()))?;
+            Ok(Command::QorIdempotent {
+                key: as_str(&args[1])?,
+                value: args[2].clone(),
+                ttl_ms: secs.saturating_mul(1000),
+            })
+        }
+        "QOR.COMPACT" => Ok(Command::QorCompact),
+        "QOR.REKEY" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("QOR.REKEY".to_string()));
+            }
+            Ok(Command::QorRekey {
+                new_key_hex: as_str(&args[1])?,
+            })
+        }
+        "QOR.SWEEP" => Ok(Command::QorSweep),
+        "QOR.SAVE" | "SAVE" => Ok(Command::QorSave),
+        "QOR.REPL.PULL" => {
+            if args.len() < 2 {
+                return Err(ProtoError::WrongArity("QOR.REPL.PULL".to_string()));
+            }
+            let offset: u64 = as_str(&args[1])?
+                .parse()
+                .map_err(|_| ProtoError::Malformed("invalid QOR.REPL.PULL offset".to_string()))?;
+            let limit: usize = args
+                .get(2)
+                .and_then(|b| std::str::from_utf8(b).ok())
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(500);
+            Ok(Command::QorReplPull { offset, limit })
+        }
+        "QOR.REPL.INFO" => Ok(Command::QorReplInfo),
+        "QOR.DOC.PUT" => {
+            if args.len() != 4 {
+                return Err(ProtoError::WrongArity("QOR.DOC.PUT".to_string()));
+            }
+            Ok(Command::QorDocPut {
+                collection: as_str(&args[1])?,
+                id: as_str(&args[2])?,
+                json: args[3].clone(),
+            })
+        }
+        "QOR.DOC.DEL" => {
+            if args.len() != 3 {
+                return Err(ProtoError::WrongArity("QOR.DOC.DEL".to_string()));
+            }
+            Ok(Command::QorDocDel {
+                collection: as_str(&args[1])?,
+                id: as_str(&args[2])?,
+            })
+        }
+        "QOR.INDEX.CREATE" => {
+            if args.len() != 3 {
+                return Err(ProtoError::WrongArity("QOR.INDEX.CREATE".to_string()));
+            }
+            Ok(Command::QorIndexCreate {
+                collection: as_str(&args[1])?,
+                field: as_str(&args[2])?,
+            })
+        }
+        "QOR.QUERY" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("QOR.QUERY".to_string()));
+            }
+            Ok(Command::QorQuery {
+                sql: as_str(&args[1])?,
+            })
+        }
+        "QOR.RATELIMIT" => {
+            if args.len() != 4 {
+                return Err(ProtoError::WrongArity("QOR.RATELIMIT".to_string()));
+            }
+            let limit: u64 = as_str(&args[2])?
+                .parse()
+                .map_err(|_| ProtoError::Malformed("invalid QOR.RATELIMIT limit".to_string()))?;
+            let window_ms: u64 = as_str(&args[3])?.parse().map_err(|_| {
+                ProtoError::Malformed("invalid QOR.RATELIMIT window_ms".to_string())
+            })?;
+            Ok(Command::QorRateLimit {
+                key: as_str(&args[1])?,
+                limit,
+                window_ms,
+            })
+        }
+        "VEC.SET" => {
+            if args.len() < 4 || args.len() > 5 {
+                return Err(ProtoError::WrongArity("VEC.SET".to_string()));
+            }
+            Ok(Command::VecSet {
+                index: as_str(&args[1])?,
+                id: as_str(&args[2])?,
+                vector: as_str(&args[3])?,
+                meta: args.get(4).cloned(),
+            })
+        }
+        "VEC.DEL" => {
+            if args.len() != 3 {
+                return Err(ProtoError::WrongArity("VEC.DEL".to_string()));
+            }
+            Ok(Command::VecDel {
+                index: as_str(&args[1])?,
+                id: as_str(&args[2])?,
+            })
+        }
+        "VEC.SEARCH" => {
+            if args.len() < 3 || args.len() > 4 {
+                return Err(ProtoError::WrongArity("VEC.SEARCH".to_string()));
+            }
+            let top_k: usize = args
+                .get(3)
+                .and_then(|b| std::str::from_utf8(b).ok())
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(10);
+            Ok(Command::VecSearch {
+                index: as_str(&args[1])?,
+                vector: as_str(&args[2])?,
+                top_k,
+            })
+        }
+        "VEC.INFO" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("VEC.INFO".to_string()));
+            }
+            Ok(Command::VecInfo {
+                index: as_str(&args[1])?,
+            })
+        }
+        "QOR.AUDIT.VERIFY" => Ok(Command::QorAuditVerify),
+        "QOR.METRICS" => Ok(Command::QorMetrics),
+        "QOR.HOTKEYS" => {
+            let top_n = args
+                .get(1)
+                .and_then(|b| std::str::from_utf8(b).ok())
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(10);
+            Ok(Command::QorHotKeys { top_n })
+        }
+        "LPUSH" => {
+            if args.len() < 3 {
+                return Err(ProtoError::WrongArity("LPUSH".to_string()));
+            }
+            Ok(Command::LPush {
+                key: as_str(&args[1])?,
+                values: args[2..].to_vec(),
+            })
+        }
+        "RPUSH" => {
+            if args.len() < 3 {
+                return Err(ProtoError::WrongArity("RPUSH".to_string()));
+            }
+            Ok(Command::RPush {
+                key: as_str(&args[1])?,
+                values: args[2..].to_vec(),
+            })
+        }
+        "LPOP" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("LPOP".to_string()));
+            }
+            Ok(Command::LPop {
+                key: as_str(&args[1])?,
+            })
+        }
+        "RPOP" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("RPOP".to_string()));
+            }
+            Ok(Command::RPop {
+                key: as_str(&args[1])?,
+            })
+        }
+        "LRANGE" => {
+            if args.len() != 4 {
+                return Err(ProtoError::WrongArity("LRANGE".to_string()));
+            }
+            let start: isize = as_str(&args[2])?
+                .parse()
+                .map_err(|_| ProtoError::Malformed("invalid LRANGE start".to_string()))?;
+            let stop: isize = as_str(&args[3])?
+                .parse()
+                .map_err(|_| ProtoError::Malformed("invalid LRANGE stop".to_string()))?;
+            Ok(Command::LRange {
+                key: as_str(&args[1])?,
+                start,
+                stop,
+            })
+        }
+        "LLEN" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("LLEN".to_string()));
+            }
+            Ok(Command::LLen {
+                key: as_str(&args[1])?,
+            })
+        }
+        "SADD" => {
+            if args.len() < 3 {
+                return Err(ProtoError::WrongArity("SADD".to_string()));
+            }
+            let members = args[2..]
+                .iter()
+                .map(|b| as_str(b))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Command::SAdd {
+                key: as_str(&args[1])?,
+                members,
+            })
+        }
+        "SREM" => {
+            if args.len() < 3 {
+                return Err(ProtoError::WrongArity("SREM".to_string()));
+            }
+            let members = args[2..]
+                .iter()
+                .map(|b| as_str(b))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Command::SRem {
+                key: as_str(&args[1])?,
+                members,
+            })
+        }
+        "SMEMBERS" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("SMEMBERS".to_string()));
+            }
+            Ok(Command::SMembers {
+                key: as_str(&args[1])?,
+            })
+        }
+        "SISMEMBER" => {
+            if args.len() != 3 {
+                return Err(ProtoError::WrongArity("SISMEMBER".to_string()));
+            }
+            Ok(Command::SIsMember {
+                key: as_str(&args[1])?,
+                member: as_str(&args[2])?,
+            })
+        }
+        "SCARD" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("SCARD".to_string()));
+            }
+            Ok(Command::SCard {
+                key: as_str(&args[1])?,
+            })
+        }
+        "PFADD" => {
+            if args.len() < 3 {
+                return Err(ProtoError::WrongArity("PFADD".to_string()));
+            }
+            Ok(Command::PfAdd {
+                key: as_str(&args[1])?,
+                items: args[2..].to_vec(),
+            })
+        }
+        "PFCOUNT" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("PFCOUNT".to_string()));
+            }
+            Ok(Command::PfCount {
+                key: as_str(&args[1])?,
+            })
+        }
+        "SCAN" => {
+            if args.len() < 2 {
+                return Err(ProtoError::WrongArity("SCAN".to_string()));
+            }
+            let cursor: usize = as_str(&args[1])?
+                .parse()
+                .map_err(|_| ProtoError::Malformed("invalid SCAN cursor".to_string()))?;
+            let mut pattern = None;
+            let mut count = 100usize;
+            let mut i = 2;
+            while i < args.len() {
+                let opt = as_str(&args[i])?.to_uppercase();
+                match opt.as_str() {
+                    "MATCH" if i + 1 < args.len() => {
+                        pattern = Some(as_str(&args[i + 1])?);
+                        i += 2;
+                    }
+                    "COUNT" if i + 1 < args.len() => {
+                        count = as_str(&args[i + 1])?
+                            .parse()
+                            .map_err(|_| ProtoError::Malformed("invalid SCAN COUNT".to_string()))?;
+                        i += 2;
+                    }
+                    _ => {
+                        return Err(ProtoError::Malformed(format!(
+                            "unsupported SCAN option: {opt}"
+                        )))
+                    }
+                }
+            }
+            Ok(Command::Scan {
+                cursor,
+                pattern,
+                count,
+            })
+        }
+        "PUBLISH" => {
+            if args.len() != 3 {
+                return Err(ProtoError::WrongArity("PUBLISH".to_string()));
+            }
+            Ok(Command::Publish {
+                channel: as_str(&args[1])?,
+                payload: args[2].clone(),
+            })
+        }
+        "SUBSCRIBE" => {
+            if args.len() < 2 {
+                return Err(ProtoError::WrongArity("SUBSCRIBE".to_string()));
+            }
+            let channels = args[1..]
+                .iter()
+                .map(|b| as_str(b))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Command::Subscribe { channels })
+        }
+        "UNSUBSCRIBE" => {
+            let channels = args[1..]
+                .iter()
+                .map(|b| as_str(b))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Command::Unsubscribe { channels })
+        }
+        "MULTI" => Ok(Command::Multi),
+        "EXEC" => Ok(Command::Exec),
+        "DISCARD" => Ok(Command::Discard),
+        "FLUSHDB" => Ok(Command::FlushDb),
+        "INFO" => Ok(Command::Info),
+        other => Err(ProtoError::UnknownCommand(other.to_string())),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_split_and_pipelined_resp_frames() {
+        let mut buf = BytesMut::new();
+        buf.extend_from_slice(b"*3\r\n$3\r\nSET\r\n$2\r\nk1\r\n");
+        assert!(try_parse_command(&mut buf, 1024).unwrap().is_none());
+
+        buf.extend_from_slice(b"$2\r\nv1\r\n*2\r\n$3\r\nGET\r\n$2\r\nk1\r\n");
+        let c1 = try_parse_command(&mut buf, 1024).unwrap().unwrap();
+        let c2 = try_parse_command(&mut buf, 1024).unwrap().unwrap();
+
+        assert_eq!(
+            c1,
+            Command::Set {
+                key: "k1".to_string(),
+                value: b"v1".to_vec(),
+                ttl_ms: None,
+                nx: false
+            }
+        );
+        assert_eq!(
+            c2,
+            Command::Get {
+                key: "k1".to_string()
+            }
+        );
+        assert!(buf.is_empty());
+    }
+
+    #[test]
+    fn rejects_oversized_resp_frame() {
+        let mut buf = BytesMut::from(&b"*2\r\n$3\r\nGET\r\n$99999\r\n"[..]);
+        assert!(matches!(
+            try_parse_command(&mut buf, 64),
+            Err(ProtoError::FrameTooLarge(64))
+        ));
+    }
+}

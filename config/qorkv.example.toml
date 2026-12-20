@@ -1,0 +1,54 @@
+resp_bind = "127.0.0.1:6381"
+binary_bind = "127.0.0.1:6382"
+metrics_bind = "127.0.0.1:9121"
+shards = 64
+disk_dir = "./qorkv_data"
+enable_wal = true
+
+# Optional Native TLS 1.3 & mTLS (uncomment for production transport encryption)
+# [tls]
+# cert_path = "/etc/qorkv/server.crt"
+# key_path = "/etc/qorkv/server.key"
+# client_ca_path = "/etc/qorkv/client-ca.crt" # optional: enables strict mTLS client cert verification
+
+# Optional Primary -> Replica Asynchronous WAL Streaming (uncomment to run this node as a Read-Only Replica)
+# [replication]
+# replica_of = "127.0.0.1:6381"
+# auth_tenant_user = "tenant_a:ops_bot"
+# auth_token = "change-me-tenant-a-ops-token"
+# poll_interval_ms = 25
+
+[[tenants]]
+id = 1
+name = "tenant_a"
+token = "change-me-tenant-a-admin-token"
+ram_limit_bytes = 67108864 # 64 MiB hot RAM, spills to warm disk at 80%
+disk_limit_bytes = 536870912 # 512 MiB warm disk slab
+max_qps = 50000
+encrypt_at_rest = true
+encryption_key_hex = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+  [[tenants.users]]
+  username = "app_worker"
+  token = "change-me-tenant-a-app-token"
+  role = "app"
+  allowed_prefixes = ["cache:", "lock:", "item:", "epochs"]
+
+  [[tenants.users]]
+  username = "metrics_ro"
+  token = "change-me-tenant-a-readonly-token"
+  role = "readonly"
+
+  [[tenants.users]]
+  username = "ops_bot"
+  token = "change-me-tenant-a-ops-token"
+  role = "ops"
+
+[[tenants]]
+id = 2
+name = "tenant_b"
+token = "change-me-tenant-b-admin-token"
+ram_limit_bytes = 67108864
+disk_limit_bytes = 536870912
+max_qps = 50000
+encrypt_at_rest = false

@@ -1,0 +1,7 @@
+/target
+/qorkv_data
+**/*.rs.bk
+*.pdb
+.DS_Store
+.env
+.env.*

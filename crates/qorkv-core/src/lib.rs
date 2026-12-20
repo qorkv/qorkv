@@ -1,0 +1,43 @@
+#![forbid(unsafe_code)]
+
+pub mod admission;
+pub mod audit;
+pub mod bloom;
+pub mod disk_slab;
+pub mod doc_query;
+pub mod engine;
+pub mod engine_v2;
+pub mod engine_v3;
+pub mod hll;
+pub mod metrics;
+pub mod ratelimit;
+pub mod replication;
+pub mod s3fifo;
+pub mod security;
+pub mod snapshot;
+pub mod ttl_buckets;
+pub mod value;
+pub mod vector;
+pub mod wal;
+
+use thiserror::Error;
+
+#[derive(Debug, Error)]
+pub enum CoreError {
+    #[error("compression/decompression error: {0}")]
+    Codec(String),
+    #[error("encryption/decryption error: {0}")]
+    Crypto(String),
+    #[error("disk slab I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("type mismatch: expected {expected}")]
+    WrongType { expected: &'static str },
+    #[error("value is not a valid integer")]
+    NotInteger,
+    #[error("tenant RAM and disk quota exceeded")]
+    QuotaExceeded,
+    #[error("rate limit exceeded for tenant")]
+    RateLimited,
+    #[error("unauthorized: {0}")]
+    Unauthorized(String),
+}

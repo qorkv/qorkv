@@ -1,0 +1,25 @@
+[Unit]
+Description=QorKV Low-RAM Hybrid Zero-Trust In-Memory Engine & Studio
+Documentation=https://github.com/qorkv/qorkv
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=qorkv
+Group=qorkv
+WorkingDirectory=/var/lib/qorkv
+ExecStart=/usr/bin/qorkv-server --config /etc/qorkv/qorkv.toml
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65535
+
+# Systemd Sandboxing & Hardening
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+ReadWritePaths=/var/lib/qorkv
+
+[Install]
+WantedBy=multi-user.target

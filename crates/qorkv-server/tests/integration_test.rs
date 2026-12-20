@@ -1,0 +1,684 @@
+use bytes::BytesMut;
+use qorkv_core::engine::{EngineConfig, QorkvEngine};
+use qorkv_core::security::TenantConfig;
+use qorkv_proto::binary::{self, BinaryRequest};
+use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+
+#[tokio::test]
+async fn dual_port_resp_and_binary_zero_trust_isolation() {
+    let dir = std::env::temp_dir().join(format!("qorkv_it_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let engine = Arc::new(
+        QorkvEngine::new(EngineConfig {
+            shards: 16,
+            disk_dir: dir.clone(),
+            enable_wal: false,
+            tenants: vec![
+                TenantConfig {
+                    id: 1,
+                    name: "tenant_a".to_string(),
+                    token: "tok-demo1".to_string(),
+                    ram_limit_bytes: 8 * 1024 * 1024,
+                    disk_limit_bytes: 32 * 1024 * 1024,
+                    max_qps: 50_000,
+                    encrypt_at_rest: false,
+                    encryption_key_hex: None,
+                    users: vec![],
+                },
+                TenantConfig {
+                    id: 2,
+                    name: "tenant_b".to_string(),
+                    token: "tok-demo2".to_string(),
+                    ram_limit_bytes: 8 * 1024 * 1024,
+                    disk_limit_bytes: 32 * 1024 * 1024,
+                    max_qps: 50_000,
+                    encrypt_at_rest: false,
+                    encryption_key_hex: None,
+                    users: vec![],
+                },
+            ],
+        })
+        .unwrap(),
+    );
+
+    let resp_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let resp_addr = resp_listener.local_addr().unwrap();
+    let bin_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let bin_addr = bin_listener.local_addr().unwrap();
+
+    tokio::spawn(qorkv_server::serve_resp_listener(
+        Arc::clone(&engine),
+        resp_listener,
+    ));
+    tokio::spawn(qorkv_server::serve_binary_listener(
+        Arc::clone(&engine),
+        bin_listener,
+    ));
+
+    // 1. RESP client: unauthenticated GET must return -NOAUTH
+    let mut c1 = TcpStream::connect(resp_addr).await.unwrap();
+    c1.write_all(b"*2\r\n$3\r\nGET\r\n$2\r\nk1\r\n")
+        .await
+        .unwrap();
+    let mut buf = [0u8; 256];
+    let n = c1.read(&mut buf).await.unwrap();
+    assert!(String::from_utf8_lossy(&buf[..n]).starts_with("-NOAUTH"));
+
+    // 2. AUTH as tenant_a, SET & GET
+    c1.write_all(b"*3\r\n$4\r\nAUTH\r\n$8\r\ntenant_a\r\n$9\r\ntok-demo1\r\n")
+        .await
+        .unwrap();
+    let n = c1.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"+OK\r\n");
+
+    c1.write_all(b"*3\r\n$3\r\nSET\r\n$7\r\nitem:42\r\n$6\r\n199.90\r\n")
+        .await
+        .unwrap();
+    let n = c1.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"+OK\r\n");
+
+    // 3. Binary MessagePack client authenticated as tenant_b must NOT see tenant_a's key
+    let mut c2 = TcpStream::connect(bin_addr).await.unwrap();
+    let req = BinaryRequest {
+        op: "GET".to_string(),
+        tenant: Some("tenant_b".to_string()),
+        token: Some("tok-demo2".to_string()),
+        key: Some("item:42".to_string()),
+        field: None,
+        value: None,
+        ttl_ms: None,
+        nx: false,
+        delta: None,
+    };
+    c2.write_all(&binary::encode_request(&req).unwrap())
+        .await
+        .unwrap();
+    let mut bbuf = BytesMut::with_capacity(256);
+    c2.read_buf(&mut bbuf).await.unwrap();
+    let resp = binary::try_decode_response(&mut bbuf, 4096)
+        .unwrap()
+        .unwrap();
+    assert!(resp.ok);
+    assert!(resp.value.is_none());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn studio_ui_and_zero_trust_management_api() {
+    let dir = std::env::temp_dir().join(format!("qorkv_studio_it_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let engine = Arc::new(
+        QorkvEngine::new(EngineConfig {
+            shards: 8,
+            disk_dir: dir.clone(),
+            enable_wal: false,
+            tenants: vec![TenantConfig {
+                id: 1,
+                name: "tenant_a".to_string(),
+                token: "studio-secret-tok".to_string(),
+                ram_limit_bytes: 8 * 1024 * 1024,
+                disk_limit_bytes: 32 * 1024 * 1024,
+                max_qps: 50_000,
+                encrypt_at_rest: false,
+                encryption_key_hex: None,
+                users: vec![],
+            }],
+        })
+        .unwrap(),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(qorkv_server::serve_metrics_listener(
+        Arc::clone(&engine),
+        listener,
+    ));
+
+    // 1. Unauthenticated /api/v1/overview must return 401
+    let mut s1 = TcpStream::connect(addr).await.unwrap();
+    s1.write_all(b"GET /api/v1/overview HTTP/1.1\r\nHost: localhost\r\n\r\n")
+        .await
+        .unwrap();
+    let mut r1 = Vec::new();
+    s1.read_to_end(&mut r1).await.unwrap();
+    assert!(String::from_utf8_lossy(&r1).starts_with("HTTP/1.1 401"));
+
+    // 2. Authenticated POST /api/v1/cli SET + GET /api/v1/keys
+    let body = r#"{"command":"SET item:42 299.90"}"#;
+    let req = format!(
+        "POST /api/v1/cli HTTP/1.1\r\nHost: localhost\r\nX-QorKV-Tenant: tenant_a\r\nX-QorKV-Token: studio-secret-tok\r\nContent-Length: {}\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let mut s2 = TcpStream::connect(addr).await.unwrap();
+    s2.write_all(req.as_bytes()).await.unwrap();
+    let mut r2 = Vec::new();
+    s2.read_to_end(&mut r2).await.unwrap();
+    let r2_str = String::from_utf8_lossy(&r2);
+    assert!(r2_str.starts_with("HTTP/1.1 200"));
+    assert!(r2_str.contains("\"OK\""));
+
+    let mut s3 = TcpStream::connect(addr).await.unwrap();
+    s3.write_all(b"GET /api/v1/keys?prefix=item: HTTP/1.1\r\nHost: localhost\r\nX-QorKV-Tenant: tenant_a\r\nX-QorKV-Token: studio-secret-tok\r\n\r\n")
+        .await
+        .unwrap();
+    let mut r3 = Vec::new();
+    s3.read_to_end(&mut r3).await.unwrap();
+    let r3_str = String::from_utf8_lossy(&r3);
+    assert!(r3_str.contains("item:42"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn v03_multi_exec_list_set_hll_and_tenant_isolated_pubsub() {
+    let dir = std::env::temp_dir().join(format!("qorkv_v03_it_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let engine = Arc::new(
+        QorkvEngine::new(EngineConfig {
+            shards: 8,
+            disk_dir: dir.clone(),
+            enable_wal: false,
+            tenants: vec![
+                TenantConfig {
+                    id: 1,
+                    name: "tenant_a".to_string(),
+                    token: "tok-a".to_string(),
+                    ram_limit_bytes: 8 * 1024 * 1024,
+                    disk_limit_bytes: 32 * 1024 * 1024,
+                    max_qps: 50_000,
+                    encrypt_at_rest: false,
+                    encryption_key_hex: None,
+                    users: vec![],
+                },
+                TenantConfig {
+                    id: 2,
+                    name: "tenant_b".to_string(),
+                    token: "tok-b".to_string(),
+                    ram_limit_bytes: 8 * 1024 * 1024,
+                    disk_limit_bytes: 32 * 1024 * 1024,
+                    max_qps: 50_000,
+                    encrypt_at_rest: false,
+                    encryption_key_hex: None,
+                    users: vec![],
+                },
+            ],
+        })
+        .unwrap(),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(qorkv_server::serve_resp_listener(
+        Arc::clone(&engine),
+        listener,
+    ));
+
+    // 1. MULTI / EXEC transaction with RPUSH + SADD + PFADD
+    let mut c1 = TcpStream::connect(addr).await.unwrap();
+    let mut buf = [0u8; 512];
+    c1.write_all(b"*3\r\n$4\r\nAUTH\r\n$8\r\ntenant_a\r\n$5\r\ntok-a\r\n")
+        .await
+        .unwrap();
+    let n = c1.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"+OK\r\n");
+
+    c1.write_all(b"*1\r\n$5\r\nMULTI\r\n").await.unwrap();
+    let n = c1.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"+OK\r\n");
+
+    c1.write_all(b"*3\r\n$5\r\nRPUSH\r\n$1\r\nq\r\n$4\r\njob1\r\n")
+        .await
+        .unwrap();
+    let n = c1.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"+QUEUED\r\n");
+
+    c1.write_all(b"*3\r\n$4\r\nSADD\r\n$1\r\ns\r\n$2\r\nm1\r\n")
+        .await
+        .unwrap();
+    let n = c1.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"+QUEUED\r\n");
+
+    c1.write_all(b"*1\r\n$4\r\nEXEC\r\n").await.unwrap();
+    let n = c1.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"*2\r\n:1\r\n:1\r\n");
+
+    // 2. Pub/Sub: subscriber on tenant_a receives tenant_a PUBLISH
+    let mut sub = TcpStream::connect(addr).await.unwrap();
+    sub.write_all(b"*3\r\n$4\r\nAUTH\r\n$8\r\ntenant_a\r\n$5\r\ntok-a\r\n")
+        .await
+        .unwrap();
+    let _ = sub.read(&mut buf).await.unwrap();
+    sub.write_all(b"*2\r\n$9\r\nSUBSCRIBE\r\n$6\r\nevents\r\n")
+        .await
+        .unwrap();
+    let n = sub.read(&mut buf).await.unwrap();
+    assert!(String::from_utf8_lossy(&buf[..n]).contains("subscribe"));
+
+    c1.write_all(b"*3\r\n$7\r\nPUBLISH\r\n$6\r\nevents\r\n$5\r\nhello\r\n")
+        .await
+        .unwrap();
+    let n = c1.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b":1\r\n");
+
+    let n = sub.read(&mut buf).await.unwrap();
+    let msg = String::from_utf8_lossy(&buf[..n]);
+    assert!(msg.contains("message") && msg.contains("hello"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn v06_tls13_encrypted_transport_and_pipelined_batch_resp() {
+    use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
+    use tokio_rustls::rustls::{ClientConfig, RootCertStore};
+    use tokio_rustls::TlsConnector;
+
+    let dir = std::env::temp_dir().join(format!("qorkv_v06_tls_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let engine = Arc::new(
+        QorkvEngine::new(EngineConfig {
+            shards: 8,
+            disk_dir: dir.clone(),
+            enable_wal: false,
+            tenants: vec![TenantConfig {
+                id: 1,
+                name: "tenant_a".to_string(),
+                token: "tok-a".to_string(),
+                ram_limit_bytes: 8 * 1024 * 1024,
+                disk_limit_bytes: 16 * 1024 * 1024,
+                max_qps: 50_000,
+                encrypt_at_rest: false,
+                encryption_key_hex: None,
+                users: vec![],
+            }],
+        })
+        .unwrap(),
+    );
+
+    // Generate ephemeral self-signed localhost TLS certificate in memory
+    let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+    let cert_der: CertificateDer<'static> = certified.cert.der().clone();
+    let key_der = PrivateKeyDer::try_from(certified.key_pair.serialize_der()).unwrap();
+
+    let acceptor =
+        qorkv_server::tls::build_tls_acceptor_from_der(vec![cert_der.clone()], key_der, None)
+            .unwrap();
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(qorkv_server::serve_resp_listener_with_tls(
+        Arc::clone(&engine),
+        listener,
+        Some(acceptor),
+    ));
+
+    // Configure TLS client trusting our ephemeral cert
+    let mut roots = RootCertStore::empty();
+    roots.add(cert_der).unwrap();
+    #[allow(deprecated)]
+    let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
+    let client_cfg = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    let connector = TlsConnector::from(Arc::new(client_cfg));
+
+    let tcp = TcpStream::connect(addr).await.unwrap();
+    let server_name = ServerName::try_from("localhost".to_string()).unwrap();
+    let mut tls_stream = connector.connect(server_name, tcp).await.unwrap();
+
+    // Send AUTH + 10 pipelined SETs + 10 pipelined GETs in a SINGLE TLS write!
+    let mut pipeline = Vec::new();
+    pipeline.extend_from_slice(b"*3\r\n$4\r\nAUTH\r\n$8\r\ntenant_a\r\n$5\r\ntok-a\r\n");
+    for i in 0..10 {
+        let k = format!("pipe:{i}");
+        let v = format!("val:{i}");
+        pipeline.extend_from_slice(
+            format!(
+                "*3\r\n$3\r\nSET\r\n${}\r\n{}\r\n${}\r\n{}\r\n",
+                k.len(),
+                k,
+                v.len(),
+                v
+            )
+            .as_bytes(),
+        );
+    }
+    for i in 0..10 {
+        let k = format!("pipe:{i}");
+        pipeline
+            .extend_from_slice(format!("*2\r\n$3\r\nGET\r\n${}\r\n{}\r\n", k.len(), k).as_bytes());
+    }
+    tls_stream.write_all(&pipeline).await.unwrap();
+
+    // Read all batched responses
+    let mut resp_buf = Vec::new();
+    let mut tmp = [0u8; 2048];
+    while !String::from_utf8_lossy(&resp_buf).contains("val:9\r\n") {
+        let n = tls_stream.read(&mut tmp).await.unwrap();
+        assert!(n > 0);
+        resp_buf.extend_from_slice(&tmp[..n]);
+    }
+    let text = String::from_utf8_lossy(&resp_buf);
+    assert_eq!(text.matches("+OK\r\n").count(), 11); // 1 AUTH + 10 SETs
+    assert!(text.contains("$5\r\nval:0\r\n"));
+    assert!(text.contains("$5\r\nval:9\r\n"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn v10_primary_to_replica_wal_streaming_and_readonly_guard() {
+    let dir_p = std::env::temp_dir().join(format!("qorkv_v10_primary_{}", std::process::id()));
+    let dir_r = std::env::temp_dir().join(format!("qorkv_v10_replica_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir_p);
+    let _ = std::fs::remove_dir_all(&dir_r);
+
+    let mk_tenants = || {
+        vec![TenantConfig {
+            id: 1,
+            name: "tenant_a".to_string(),
+            token: "tok-a".to_string(),
+            ram_limit_bytes: 8 * 1024 * 1024,
+            disk_limit_bytes: 16 * 1024 * 1024,
+            max_qps: 50_000,
+            encrypt_at_rest: false,
+            encryption_key_hex: None,
+            users: vec![],
+        }]
+    };
+
+    let primary = Arc::new(
+        QorkvEngine::new(EngineConfig {
+            shards: 8,
+            disk_dir: dir_p.clone(),
+            enable_wal: false,
+            tenants: mk_tenants(),
+        })
+        .unwrap(),
+    );
+    let replica = Arc::new(
+        QorkvEngine::new(EngineConfig {
+            shards: 8,
+            disk_dir: dir_r.clone(),
+            enable_wal: false,
+            tenants: mk_tenants(),
+        })
+        .unwrap(),
+    );
+
+    let p_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let p_addr = p_listener.local_addr().unwrap();
+    tokio::spawn(qorkv_server::serve_resp_listener(
+        Arc::clone(&primary),
+        p_listener,
+    ));
+
+    let r_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let r_addr = r_listener.local_addr().unwrap();
+    tokio::spawn(qorkv_server::serve_resp_listener(
+        Arc::clone(&replica),
+        r_listener,
+    ));
+
+    // Start async Primary -> Replica WAL streaming
+    qorkv_server::replication_client::spawn_replica_sync(
+        Arc::clone(&replica),
+        qorkv_server::replication_client::ReplicationConfig {
+            replica_of: p_addr.to_string(),
+            auth_tenant_user: "tenant_a".to_string(),
+            auth_token: "tok-a".to_string(),
+            poll_interval_ms: 10,
+        },
+    );
+
+    // Write & delete on Primary via TCP
+    let mut p_cli = TcpStream::connect(p_addr).await.unwrap();
+    let mut buf = [0u8; 512];
+    p_cli
+        .write_all(b"*3\r\n$4\r\nAUTH\r\n$8\r\ntenant_a\r\n$5\r\ntok-a\r\n")
+        .await
+        .unwrap();
+    let _ = p_cli.read(&mut buf).await.unwrap();
+
+    p_cli
+        .write_all(b"*3\r\n$3\r\nSET\r\n$6\r\nrepl:1\r\n$7\r\nsynced!\r\n")
+        .await
+        .unwrap();
+    let n = p_cli.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"+OK\r\n");
+
+    p_cli
+        .write_all(b"*3\r\n$3\r\nSET\r\n$6\r\nrepl:2\r\n$4\r\ntemp\r\n")
+        .await
+        .unwrap();
+    let _ = p_cli.read(&mut buf).await.unwrap();
+    p_cli
+        .write_all(b"*2\r\n$3\r\nDEL\r\n$6\r\nrepl:2\r\n")
+        .await
+        .unwrap();
+    let _ = p_cli.read(&mut buf).await.unwrap();
+
+    // Wait briefly for async WAL stream to replicate to Replica
+    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+
+    let mut r_cli = TcpStream::connect(r_addr).await.unwrap();
+    r_cli
+        .write_all(b"*3\r\n$4\r\nAUTH\r\n$8\r\ntenant_a\r\n$5\r\ntok-a\r\n")
+        .await
+        .unwrap();
+    let _ = r_cli.read(&mut buf).await.unwrap();
+
+    // 1. Replica serves replicated key
+    r_cli
+        .write_all(b"*2\r\n$3\r\nGET\r\n$6\r\nrepl:1\r\n")
+        .await
+        .unwrap();
+    let n = r_cli.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"$7\r\nsynced!\r\n");
+
+    // 2. Replica reflects DEL from Primary
+    r_cli
+        .write_all(b"*2\r\n$3\r\nGET\r\n$6\r\nrepl:2\r\n")
+        .await
+        .unwrap();
+    let n = r_cli.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"$-1\r\n");
+
+    // 3. Replica enforces -READONLY on direct client writes
+    r_cli
+        .write_all(b"*3\r\n$3\r\nSET\r\n$6\r\nrepl:x\r\n$3\r\nbad\r\n")
+        .await
+        .unwrap();
+    let n = r_cli.read(&mut buf).await.unwrap();
+    assert!(String::from_utf8_lossy(&buf[..n]).starts_with("-READONLY"));
+
+    // 4. QOR.REPL.INFO reports role:replica and repl_offset:3
+    r_cli
+        .write_all(b"*1\r\n$13\r\nQOR.REPL.INFO\r\n")
+        .await
+        .unwrap();
+    let n = r_cli.read(&mut buf).await.unwrap();
+    let info = String::from_utf8_lossy(&buf[..n]);
+    assert!(info.contains("role:replica"));
+    assert!(info.contains("repl_offset:3"));
+
+    let _ = std::fs::remove_dir_all(&dir_p);
+    let _ = std::fs::remove_dir_all(&dir_r);
+}
+
+#[tokio::test]
+async fn v11_secondary_indexed_sql_query_and_native_ratelimit() {
+    let dir = std::env::temp_dir().join(format!("qorkv_v11_sql_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let engine = Arc::new(
+        QorkvEngine::new(EngineConfig {
+            shards: 8,
+            disk_dir: dir.clone(),
+            enable_wal: false,
+            tenants: vec![TenantConfig {
+                id: 1,
+                name: "tenant_a".to_string(),
+                token: "tok-a".to_string(),
+                ram_limit_bytes: 8 * 1024 * 1024,
+                disk_limit_bytes: 16 * 1024 * 1024,
+                max_qps: 50_000,
+                encrypt_at_rest: false,
+                encryption_key_hex: None,
+                users: vec![],
+            }],
+        })
+        .unwrap(),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(qorkv_server::serve_resp_listener(
+        Arc::clone(&engine),
+        listener,
+    ));
+
+    let mut cli = TcpStream::connect(addr).await.unwrap();
+    let mut buf = [0u8; 2048];
+    cli.write_all(b"*3\r\n$4\r\nAUTH\r\n$8\r\ntenant_a\r\n$5\r\ntok-a\r\n")
+        .await
+        .unwrap();
+    let _ = cli.read(&mut buf).await.unwrap();
+
+    // 1. Insert JSON documents + create secondary index + run read-only SQL SELECT
+    let d1 = r#"{"id":10,"city":"Istanbul","amount":300,"title":"Item A"}"#;
+    let d2 = r#"{"id":20,"city":"Istanbul","amount":850,"title":"Item B"}"#;
+    let d3 = r#"{"id":30,"city":"Ankara","amount":200,"title":"Item C"}"#;
+    for (id, d) in [("10", d1), ("20", d2), ("30", d3)] {
+        let cmd = format!(
+            "*4\r\n$11\r\nQOR.DOC.PUT\r\n$5\r\nitems\r\n${}\r\n{}\r\n${}\r\n{}\r\n",
+            id.len(),
+            id,
+            d.len(),
+            d
+        );
+        cli.write_all(cmd.as_bytes()).await.unwrap();
+        let n = cli.read(&mut buf).await.unwrap();
+        assert_eq!(&buf[..n], b":1\r\n");
+    }
+
+    cli.write_all(b"*3\r\n$16\r\nQOR.INDEX.CREATE\r\n$5\r\nitems\r\n$4\r\ncity\r\n")
+        .await
+        .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b":3\r\n");
+
+    let sql = "SELECT id, title FROM items WHERE city = 'Istanbul' AND amount <= 500 ORDER BY amount ASC LIMIT 5";
+    let qcmd = format!("*2\r\n$9\r\nQOR.QUERY\r\n${}\r\n{}\r\n", sql.len(), sql);
+    cli.write_all(qcmd.as_bytes()).await.unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    let resp = String::from_utf8_lossy(&buf[..n]);
+    assert!(resp.contains("\"id\":10"));
+    assert!(resp.contains("\"title\":\"Item A\""));
+    assert!(!resp.contains("\"id\":20"));
+
+    // 2. Native QOR.RATELIMIT (limit 2 per 60000ms)
+    let rl = b"*4\r\n$13\r\nQOR.RATELIMIT\r\n$9\r\napi:ip:42\r\n$1\r\n2\r\n$5\r\n60000\r\n";
+    cli.write_all(rl).await.unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    assert!(String::from_utf8_lossy(&buf[..n]).starts_with("*3\r\n:1\r\n:1\r\n"));
+
+    cli.write_all(rl).await.unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    assert!(String::from_utf8_lossy(&buf[..n]).starts_with("*3\r\n:1\r\n:0\r\n"));
+
+    cli.write_all(rl).await.unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    assert!(String::from_utf8_lossy(&buf[..n]).starts_with("*3\r\n:0\r\n:0\r\n"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn v12_native_vector_search_cosine_topk() {
+    let dir = std::env::temp_dir().join(format!("qorkv_v12_vec_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let engine = Arc::new(
+        QorkvEngine::new(EngineConfig {
+            shards: 8,
+            disk_dir: dir.clone(),
+            enable_wal: false,
+            tenants: vec![TenantConfig {
+                id: 1,
+                name: "tenant_a".to_string(),
+                token: "tok-a".to_string(),
+                ram_limit_bytes: 8 * 1024 * 1024,
+                disk_limit_bytes: 16 * 1024 * 1024,
+                max_qps: 50_000,
+                encrypt_at_rest: false,
+                encryption_key_hex: None,
+                users: vec![],
+            }],
+        })
+        .unwrap(),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(qorkv_server::serve_resp_listener(
+        Arc::clone(&engine),
+        listener,
+    ));
+
+    let mut cli = TcpStream::connect(addr).await.unwrap();
+    let mut buf = [0u8; 2048];
+    cli.write_all(b"*3\r\n$4\r\nAUTH\r\n$8\r\ntenant_a\r\n$5\r\ntok-a\r\n")
+        .await
+        .unwrap();
+    let _ = cli.read(&mut buf).await.unwrap();
+
+    // Insert 3 embeddings with JSON metadata
+    cli.write_all(
+        b"*5\r\n$7\r\nVEC.SET\r\n$3\r\nrag\r\n$2\r\nd1\r\n$11\r\n[1.0,0,0,0]\r\n$14\r\n{\"src\":\"doc1\"}\r\n",
+    )
+    .await
+    .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b":1\r\n");
+
+    cli.write_all(b"*4\r\n$7\r\nVEC.SET\r\n$3\r\nrag\r\n$2\r\nd2\r\n$13\r\n[0.9,0.2,0,0]\r\n")
+        .await
+        .unwrap();
+    let _ = cli.read(&mut buf).await.unwrap();
+
+    cli.write_all(b"*4\r\n$7\r\nVEC.SET\r\n$3\r\nrag\r\n$2\r\nd3\r\n$11\r\n[0,0,1.0,0]\r\n")
+        .await
+        .unwrap();
+    let _ = cli.read(&mut buf).await.unwrap();
+
+    // VEC.INFO reports [3, 4]
+    cli.write_all(b"*2\r\n$8\r\nVEC.INFO\r\n$3\r\nrag\r\n")
+        .await
+        .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"*2\r\n:3\r\n:4\r\n");
+
+    // VEC.SEARCH top-2 returns d1 and d2, excluding orthogonal d3
+    cli.write_all(b"*4\r\n$10\r\nVEC.SEARCH\r\n$3\r\nrag\r\n$11\r\n[1.0,0,0,0]\r\n$1\r\n2\r\n")
+        .await
+        .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    let res = String::from_utf8_lossy(&buf[..n]);
+    assert!(res.contains("\"id\":\"d1\""));
+    assert!(res.contains("\"id\":\"d2\""));
+    assert!(res.contains("\"src\":\"doc1\""));
+    assert!(!res.contains("\"id\":\"d3\""));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

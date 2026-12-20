@@ -1,0 +1,12 @@
+[package]
+name = "qorkv-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+clap.workspace = true
+qorkv-core = { path = "../qorkv-core" }
+qorkv-server = { path = "../qorkv-server" }
+rand.workspace = true
+tokio.workspace = true

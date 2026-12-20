@@ -1,0 +1,15 @@
+services:
+  qorkv:
+    build: .
+    container_name: qorkv-server
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6381:6381"
+      - "127.0.0.1:6382:6382"
+      - "127.0.0.1:9121:9121"
+    volumes:
+      - ./config/qorkv.example.toml:/qorkv/config/qorkv.toml:ro
+      - qorkv_data:/qorkv/qorkv_data
+
+volumes:
+  qorkv_data:

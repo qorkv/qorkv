@@ -1,0 +1,25 @@
+name: Bug Report
+description: Report a reproducible bug in QorKV (for security issues, use Security Advisories instead)
+labels: ["bug", "triage"]
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and expected behavior.
+    validations:
+      required: true
+  - type: textarea
+    id: repro
+    attributes:
+      label: Minimal Reproduction
+      description: Commands, test case, or `qorkv-bench` flags that reproduce the issue.
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: Environment
+      placeholder: "OS, rustc version, QorKV version/commit"
+    validations:
+      required: true

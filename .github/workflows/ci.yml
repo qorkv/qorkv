@@ -1,0 +1,71 @@
+name: QorKV Contributor Verification & CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify-safety-and-lint:
+    name: Safety, Format & Clippy Gate
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - name: Enforce #![forbid(unsafe_code)] across all crates
+        run: |
+          for f in crates/*/src/lib.rs crates/*/src/main.rs; do
+            if [ -f "$f" ]; then
+              grep -q '#!\[forbid(unsafe_code)\]' "$f" || { echo "MISSING #![forbid(unsafe_code)] in $f"; exit 1; }
+            fi
+          done
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Clippy strict lint (-D warnings)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+  test-matrix:
+    name: Test Matrix (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ ubuntu-latest, macos-latest, windows-latest ]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run full workspace unit & TCP integration tests
+        run: cargo test --workspace
+
+  benchmark-regression-smoke:
+    name: Release Stress & RAM Quota Smoke
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run release qorkv-bench (25K keys, AES-256-GCM hybrid spill)
+        run: cargo run --release -p qorkv-bench -- --keys 25000 --threads 4 --ram-limit-mib 8
+      - name: Run release TCP pipelined network benchmark smoke
+        run: cargo run --release -p qorkv-bench -- --mode network --keys 20000 --threads 4 --pipeline 32
+
+  security-audit:
+    name: Dependency CVE Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: taiki-e/install-action@cargo-audit
+      - name: Run cargo audit (fail on vulnerabilities)
+        run: cargo audit

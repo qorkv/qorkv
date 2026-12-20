@@ -1,0 +1,7 @@
+# Maintainership & Security-Critical Approval Rules
+# All PRs touching core engine, security, encryption, or CI workflows require maintainer review.
+*                                  @snowsoft
+/crates/qorkv-core/src/security.rs  @snowsoft
+/crates/qorkv-core/src/disk_slab.rs @snowsoft
+/crates/qorkv-core/src/engine.rs    @snowsoft
+/.github/                          @snowsoft

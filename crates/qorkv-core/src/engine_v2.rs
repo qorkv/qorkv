@@ -1,0 +1,762 @@
+use crate::bloom::BloomFilter;
+use crate::engine::{Entry, QorkvEngine};
+use crate::metrics::HotKeySnapshot;
+use crate::security::TenantId;
+use crate::value::CompactValue;
+use crate::CoreError;
+use hashbrown::HashMap;
+use serde::Serialize;
+use std::sync::atomic::{AtomicU8, Ordering};
+
+#[derive(Debug, Clone, Serialize)]
+pub struct KeySummary {
+    pub key: String,
+    pub kind: &'static str,
+    pub ram_bytes: usize,
+    pub ttl_secs: Option<i64>,
+    pub on_disk: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct TenantOverview {
+    pub tenant_id: u32,
+    pub tenant_name: String,
+    pub keys: usize,
+    pub ram_bytes: usize,
+    pub ram_limit_bytes: usize,
+    pub disk_bytes: usize,
+    pub disk_limit_bytes: usize,
+    pub ops_total: u64,
+    pub spilled_keys: u64,
+    pub promoted_keys: u64,
+    pub top_hot_keys: Vec<(String, u64)>,
+    pub big_keys: Vec<(String, usize)>,
+}
+
+impl QorkvEngine {
+    /// Sorted Set ZADD: adds or updates (member, score). Returns 1 if new member, 0 if updated.
+    pub fn zadd(
+        &self,
+        tenant: TenantId,
+        key: &str,
+        score: f64,
+        member: &str,
+    ) -> Result<u64, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        rt.ops_total.fetch_add(1, Ordering::Relaxed);
+        let idx = self.shard_index(tenant, key);
+        let tick = self.next_tick();
+
+        let mut shard = self.shards[idx]
+            .write()
+            .map_err(|_| CoreError::Io(std::io::Error::other("shard lock poisoned")))?;
+        let lookup = (tenant, Box::<str>::from(key));
+
+        let entry = shard.entries.entry(lookup).or_insert_with(|| {
+            rt.keys.fetch_add(1, Ordering::Relaxed);
+            Entry {
+                value: CompactValue::ZSet(HashMap::new()),
+                expires_at_ms: None,
+                last_access_tick: tick,
+                ram_bytes: 0,
+                freq: AtomicU8::new(0),
+            }
+        });
+
+        let old_ram = entry.ram_bytes;
+        let is_new = match &mut entry.value {
+            CompactValue::ZSet(map) => map.insert(Box::<str>::from(member), score).is_none(),
+            _ => return Err(CoreError::WrongType { expected: "zset" }),
+        };
+
+        let new_ram = key.len() + entry.value.ram_bytes() + std::mem::size_of::<Entry>();
+        entry.ram_bytes = new_ram;
+        entry.last_access_tick = tick;
+        crate::engine::sub_saturating(&rt.ram_bytes, old_ram);
+        rt.ram_bytes.fetch_add(new_ram, Ordering::Relaxed);
+
+        Ok(if is_new { 1 } else { 0 })
+    }
+
+    /// Sorted Set ZRANGE (0-based inclusive start..=stop, supports negative indices like -1).
+    pub fn zrange(
+        &self,
+        tenant: TenantId,
+        key: &str,
+        start: isize,
+        stop: isize,
+    ) -> Result<Vec<(String, f64)>, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        rt.ops_total.fetch_add(1, Ordering::Relaxed);
+        let idx = self.shard_index(tenant, key);
+        let shard = self.shards[idx]
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("shard lock poisoned")))?;
+        let lookup = (tenant, Box::<str>::from(key));
+        let Some(entry) = shard.entries.get(&lookup) else {
+            return Ok(Vec::new());
+        };
+        let CompactValue::ZSet(map) = &entry.value else {
+            return Err(CoreError::WrongType { expected: "zset" });
+        };
+
+        let mut pairs: Vec<(String, f64)> = map.iter().map(|(m, &s)| (m.to_string(), s)).collect();
+        pairs.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
+
+        let len = pairs.len() as isize;
+        if len == 0 {
+            return Ok(Vec::new());
+        }
+        let s = if start < 0 {
+            (len + start).max(0)
+        } else {
+            start
+        } as usize;
+        let e = if stop < 0 {
+            len + stop
+        } else {
+            stop.min(len - 1)
+        };
+        if e < 0 || s > e as usize || s >= pairs.len() {
+            return Ok(Vec::new());
+        }
+        Ok(pairs[s..=(e as usize)].to_vec())
+    }
+
+    pub fn zscore(
+        &self,
+        tenant: TenantId,
+        key: &str,
+        member: &str,
+    ) -> Result<Option<f64>, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let idx = self.shard_index(tenant, key);
+        let shard = self.shards[idx]
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("shard lock poisoned")))?;
+        let lookup = (tenant, Box::<str>::from(key));
+        let Some(entry) = shard.entries.get(&lookup) else {
+            return Ok(None);
+        };
+        match &entry.value {
+            CompactValue::ZSet(map) => Ok(map.get(member).copied()),
+            _ => Err(CoreError::WrongType { expected: "zset" }),
+        }
+    }
+
+    pub fn zrem(&self, tenant: TenantId, key: &str, member: &str) -> Result<u64, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let idx = self.shard_index(tenant, key);
+        let mut shard = self.shards[idx]
+            .write()
+            .map_err(|_| CoreError::Io(std::io::Error::other("shard lock poisoned")))?;
+        let lookup = (tenant, Box::<str>::from(key));
+        let Some(entry) = shard.entries.get_mut(&lookup) else {
+            return Ok(0);
+        };
+        let old_ram = entry.ram_bytes;
+        let removed = match &mut entry.value {
+            CompactValue::ZSet(map) => map.remove(member).is_some(),
+            _ => return Err(CoreError::WrongType { expected: "zset" }),
+        };
+        if removed {
+            let new_ram = key.len() + entry.value.ram_bytes() + std::mem::size_of::<Entry>();
+            entry.ram_bytes = new_ram;
+            crate::engine::sub_saturating(&rt.ram_bytes, old_ram);
+            rt.ram_bytes.fetch_add(new_ram, Ordering::Relaxed);
+        }
+        Ok(if removed { 1 } else { 0 })
+    }
+
+    /// Built-in Bloom Filter BF.ADD (creates filter automatically with 10k capacity, 1% FP).
+    pub fn bf_add(&self, tenant: TenantId, key: &str, item: &[u8]) -> Result<bool, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        rt.ops_total.fetch_add(1, Ordering::Relaxed);
+        let idx = self.shard_index(tenant, key);
+        let tick = self.next_tick();
+
+        let mut shard = self.shards[idx]
+            .write()
+            .map_err(|_| CoreError::Io(std::io::Error::other("shard lock poisoned")))?;
+        let lookup = (tenant, Box::<str>::from(key));
+        let entry = shard.entries.entry(lookup).or_insert_with(|| {
+            rt.keys.fetch_add(1, Ordering::Relaxed);
+            Entry {
+                value: CompactValue::Bloom(Box::new(BloomFilter::with_capacity(10_000, 0.01))),
+                expires_at_ms: None,
+                last_access_tick: tick,
+                ram_bytes: 0,
+                freq: AtomicU8::new(0),
+            }
+        });
+
+        let old_ram = entry.ram_bytes;
+        let added = match &mut entry.value {
+            CompactValue::Bloom(bf) => bf.insert(item),
+            _ => return Err(CoreError::WrongType { expected: "bloom" }),
+        };
+        let new_ram = key.len() + entry.value.ram_bytes() + std::mem::size_of::<Entry>();
+        entry.ram_bytes = new_ram;
+        entry.last_access_tick = tick;
+        crate::engine::sub_saturating(&rt.ram_bytes, old_ram);
+        rt.ram_bytes.fetch_add(new_ram, Ordering::Relaxed);
+        Ok(added)
+    }
+
+    pub fn bf_exists(&self, tenant: TenantId, key: &str, item: &[u8]) -> Result<bool, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let idx = self.shard_index(tenant, key);
+        let shard = self.shards[idx]
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("shard lock poisoned")))?;
+        let lookup = (tenant, Box::<str>::from(key));
+        let Some(entry) = shard.entries.get(&lookup) else {
+            return Ok(false);
+        };
+        match &entry.value {
+            CompactValue::Bloom(bf) => Ok(bf.contains(item)),
+            _ => Err(CoreError::WrongType { expected: "bloom" }),
+        }
+    }
+
+    /// Native atomic QOR.EPOCH.BUMP (single command, zero Lua required).
+    pub fn epoch_bump(&self, tenant: TenantId, scope: &str) -> Result<i64, CoreError> {
+        self.hincrby(tenant, "__qor_epochs", scope, 1)
+    }
+
+    /// Native atomic QOR.IDEMPOTENT: claims key with value if absent (returns (true, value)),
+    /// or returns existing value (false, existing_value) without overwriting.
+    pub fn idempotent_claim(
+        &self,
+        tenant: TenantId,
+        key: &str,
+        value: &[u8],
+        ttl_ms: u64,
+    ) -> Result<(bool, Vec<u8>), CoreError> {
+        let full = format!("__qor_idem:{key}");
+        if self.set(tenant, &full, value, Some(ttl_ms), true)? {
+            return Ok((true, value.to_vec()));
+        }
+        let existing = self.get(tenant, &full)?.unwrap_or_else(|| value.to_vec());
+        Ok((false, existing))
+    }
+
+    pub fn doc_put(
+        &self,
+        tenant: TenantId,
+        collection: &str,
+        id: &str,
+        json_bytes: &[u8],
+    ) -> Result<bool, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        rt.ops_total.fetch_add(1, Ordering::Relaxed);
+        let mut docs = rt
+            .docs
+            .write()
+            .map_err(|_| CoreError::Io(std::io::Error::other("doc store lock poisoned")))?;
+        docs.put(collection, id, json_bytes)
+    }
+
+    pub fn doc_del(&self, tenant: TenantId, collection: &str, id: &str) -> Result<bool, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        rt.ops_total.fetch_add(1, Ordering::Relaxed);
+        let mut docs = rt
+            .docs
+            .write()
+            .map_err(|_| CoreError::Io(std::io::Error::other("doc store lock poisoned")))?;
+        Ok(docs.delete(collection, id))
+    }
+
+    pub fn index_create(
+        &self,
+        tenant: TenantId,
+        collection: &str,
+        field: &str,
+    ) -> Result<usize, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        rt.ops_total.fetch_add(1, Ordering::Relaxed);
+        let mut docs = rt
+            .docs
+            .write()
+            .map_err(|_| CoreError::Io(std::io::Error::other("doc store lock poisoned")))?;
+        Ok(docs.create_index(collection, field))
+    }
+
+    pub fn doc_query(&self, tenant: TenantId, sql: &str) -> Result<Vec<u8>, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        rt.ops_total.fetch_add(1, Ordering::Relaxed);
+        let docs = rt
+            .docs
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("doc store lock poisoned")))?;
+        docs.query(sql)
+    }
+
+    pub fn rate_limit(
+        &self,
+        tenant: TenantId,
+        key: &str,
+        limit: u64,
+        window_ms: u64,
+    ) -> Result<(bool, u64, u64), CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        rt.ops_total.fetch_add(1, Ordering::Relaxed);
+        let now = Self::now_ms();
+        let mut rl = rt
+            .rate_limiter
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("rate limiter lock poisoned")))?;
+        Ok(rl.check(key, limit, window_ms, now))
+    }
+
+    pub fn vec_set(
+        &self,
+        tenant: TenantId,
+        index: &str,
+        id: &str,
+        raw_vector: &str,
+        meta_json: Option<&[u8]>,
+    ) -> Result<bool, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        rt.ops_total.fetch_add(1, Ordering::Relaxed);
+        let parsed = crate::vector::parse_vector(raw_vector)?;
+        let mut store = rt
+            .vectors
+            .write()
+            .map_err(|_| CoreError::Io(std::io::Error::other("vector store lock poisoned")))?;
+        store.set(index, id, &parsed, meta_json)
+    }
+
+    pub fn vec_del(&self, tenant: TenantId, index: &str, id: &str) -> Result<bool, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        rt.ops_total.fetch_add(1, Ordering::Relaxed);
+        let mut store = rt
+            .vectors
+            .write()
+            .map_err(|_| CoreError::Io(std::io::Error::other("vector store lock poisoned")))?;
+        Ok(store.delete(index, id))
+    }
+
+    pub fn vec_search(
+        &self,
+        tenant: TenantId,
+        index: &str,
+        raw_query: &str,
+        top_k: usize,
+    ) -> Result<Vec<u8>, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        rt.ops_total.fetch_add(1, Ordering::Relaxed);
+        let query = crate::vector::parse_vector(raw_query)?;
+        let store = rt
+            .vectors
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("vector store lock poisoned")))?;
+        let matches = store.search(index, &query, top_k)?;
+        serde_json::to_vec(&matches).map_err(|e| CoreError::Codec(e.to_string()))
+    }
+
+    pub fn vec_info(&self, tenant: TenantId, index: &str) -> Result<(usize, usize), CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let store = rt
+            .vectors
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("vector store lock poisoned")))?;
+        Ok(store.info(index))
+    }
+
+    /// Rewrites live WarmDisk pointers for a tenant into a compacted slab file, reclaiming dead space.
+    pub fn compact_tenant_disk(&self, tenant: TenantId) -> Result<(usize, usize), CoreError> {
+        let rt = self.tenant_rt(tenant)?;
+        let mut live_refs: Vec<(usize, Box<str>, crate::value::DiskPointer)> = Vec::new();
+
+        for (shard_idx, shard_lock) in self.shards.iter().enumerate() {
+            let shard = shard_lock
+                .read()
+                .map_err(|_| CoreError::Io(std::io::Error::other("shard lock poisoned")))?;
+            for ((t, k), entry) in &shard.entries {
+                if *t == tenant {
+                    if let CompactValue::WarmDisk(ptr) = &entry.value {
+                        live_refs.push((shard_idx, k.clone(), ptr.clone()));
+                    }
+                }
+            }
+        }
+
+        let ptrs: Vec<_> = live_refs.iter().map(|(_, _, p)| p.clone()).collect();
+        let (new_ptrs, new_disk_bytes) = rt.slab.compact(&ptrs)?;
+
+        for ((shard_idx, k, _), new_ptr) in live_refs.into_iter().zip(new_ptrs) {
+            let mut shard = self.shards[shard_idx]
+                .write()
+                .map_err(|_| CoreError::Io(std::io::Error::other("shard lock poisoned")))?;
+            if let Some(entry) = shard.entries.get_mut(&(tenant, k)) {
+                if entry.value.is_warm_disk() {
+                    entry.value = CompactValue::WarmDisk(new_ptr);
+                }
+            }
+        }
+
+        let live_count = ptrs.len();
+        rt.disk_bytes.store(new_disk_bytes, Ordering::Relaxed);
+        Ok((live_count, new_disk_bytes))
+    }
+
+    /// Live zero-downtime AES-256-GCM key rotation (`QOR.REKEY`) for a tenant's WarmDiskSlab.
+    pub fn rekey_tenant(
+        &self,
+        tenant: TenantId,
+        new_key_hex: &str,
+    ) -> Result<(usize, usize), CoreError> {
+        let rt = self.tenant_rt(tenant)?;
+        let hex_str = new_key_hex.trim();
+        if hex_str.len() != 64 {
+            return Err(CoreError::Crypto(
+                "encryption key must be 32 bytes (64 hex chars)".to_string(),
+            ));
+        }
+        let mut new_key = [0u8; 32];
+        for (i, slot) in new_key.iter_mut().enumerate() {
+            *slot = u8::from_str_radix(&hex_str[i * 2..i * 2 + 2], 16)
+                .map_err(|_| CoreError::Crypto("invalid hex encryption key".to_string()))?;
+        }
+
+        let mut live_refs: Vec<(usize, Box<str>, crate::value::DiskPointer)> = Vec::new();
+        for (shard_idx, shard_lock) in self.shards.iter().enumerate() {
+            let shard = shard_lock
+                .read()
+                .map_err(|_| CoreError::Io(std::io::Error::other("shard lock poisoned")))?;
+            for ((t, k), entry) in &shard.entries {
+                if *t == tenant {
+                    if let CompactValue::WarmDisk(ptr) = &entry.value {
+                        live_refs.push((shard_idx, k.clone(), ptr.clone()));
+                    }
+                }
+            }
+        }
+
+        let ptrs: Vec<_> = live_refs.iter().map(|(_, _, p)| p.clone()).collect();
+        let (new_ptrs, new_disk_bytes) = rt.slab.rekey(new_key, &ptrs)?;
+
+        for ((shard_idx, k, _), new_ptr) in live_refs.into_iter().zip(new_ptrs) {
+            let mut shard = self.shards[shard_idx]
+                .write()
+                .map_err(|_| CoreError::Io(std::io::Error::other("shard lock poisoned")))?;
+            if let Some(entry) = shard.entries.get_mut(&(tenant, k)) {
+                if entry.value.is_warm_disk() {
+                    entry.value = CompactValue::WarmDisk(new_ptr);
+                }
+            }
+        }
+
+        let live_count = ptrs.len();
+        rt.disk_bytes.store(new_disk_bytes, Ordering::Relaxed);
+        Ok((live_count, new_disk_bytes))
+    }
+
+    pub fn hot_keys(&self, tenant: TenantId, top_n: usize) -> Result<HotKeySnapshot, CoreError> {
+        let rt = self.tenant_rt(tenant)?;
+        Ok(rt.hot_keys.snapshot(top_n))
+    }
+
+    /// Bounded, tenant-isolated key scan for QorKV Studio Key Explorer (max 200 keys per page).
+    pub fn scan_keys(
+        &self,
+        tenant: TenantId,
+        prefix: &str,
+        limit: usize,
+    ) -> Result<Vec<KeySummary>, CoreError> {
+        let _ = self.tenant_rt(tenant)?;
+        let cap = limit.clamp(1, 200);
+        let now = Self::now_ms();
+        let mut results = Vec::new();
+
+        for shard_lock in &self.shards {
+            if results.len() >= cap {
+                break;
+            }
+            let shard = shard_lock
+                .read()
+                .map_err(|_| CoreError::Io(std::io::Error::other("shard lock poisoned")))?;
+            for ((t, k), entry) in &shard.entries {
+                if *t != tenant {
+                    continue;
+                }
+                if let Some(exp) = entry.expires_at_ms {
+                    if exp <= now {
+                        continue;
+                    }
+                }
+                if !prefix.is_empty() && !k.starts_with(prefix) {
+                    continue;
+                }
+                let kind = match &entry.value {
+                    CompactValue::Inline { .. } => "inline",
+                    CompactValue::Raw(_) => "raw",
+                    CompactValue::Compressed { .. } => "lz4",
+                    CompactValue::WarmDisk(_) => "warm_disk",
+                    CompactValue::Hash(_) => "hash",
+                    CompactValue::ZSet(_) => "zset",
+                    CompactValue::Bloom(_) => "bloom",
+                    CompactValue::List(_) => "list",
+                    CompactValue::Set(_) => "set",
+                    CompactValue::HyperLogLog(_) => "hll",
+                };
+                let ttl_secs = entry
+                    .expires_at_ms
+                    .map(|exp| ((exp.saturating_sub(now)) / 1000) as i64);
+                results.push(KeySummary {
+                    key: k.to_string(),
+                    kind,
+                    ram_bytes: entry.ram_bytes,
+                    ttl_secs,
+                    on_disk: entry.value.is_warm_disk(),
+                });
+                if results.len() >= cap {
+                    break;
+                }
+            }
+        }
+
+        results.sort_by(|a, b| a.key.cmp(&b.key));
+        Ok(results)
+    }
+
+    pub fn tenant_overview(&self, tenant: TenantId) -> Result<TenantOverview, CoreError> {
+        let rt = self.tenant_rt(tenant)?;
+        let snap = rt.hot_keys.snapshot(15);
+        Ok(TenantOverview {
+            tenant_id: tenant.0,
+            tenant_name: rt.name.clone(),
+            keys: rt.keys.load(Ordering::Relaxed),
+            ram_bytes: rt.ram_bytes.load(Ordering::Relaxed),
+            ram_limit_bytes: rt.ram_limit_bytes,
+            disk_bytes: rt.disk_bytes.load(Ordering::Relaxed),
+            disk_limit_bytes: rt.disk_limit_bytes,
+            ops_total: rt.ops_total.load(Ordering::Relaxed),
+            spilled_keys: rt.spilled_keys.load(Ordering::Relaxed),
+            promoted_keys: rt.promoted_keys.load(Ordering::Relaxed),
+            top_hot_keys: snap.top_hot_keys,
+            big_keys: snap.big_keys,
+        })
+    }
+
+    /// Renders Prometheus text exposition metrics across all configured tenants.
+    pub fn prometheus_metrics(&self) -> String {
+        let mut out = String::from(
+            "# HELP qorkv_tenant_ram_bytes Current hot RAM used by tenant\n\
+             # TYPE qorkv_tenant_ram_bytes gauge\n\
+             # HELP qorkv_tenant_disk_bytes Current warm disk slab bytes used by tenant\n\
+             # TYPE qorkv_tenant_disk_bytes gauge\n\
+             # HELP qorkv_tenant_keys Total live keys per tenant\n\
+             # TYPE qorkv_tenant_keys gauge\n\
+             # HELP qorkv_tenant_ops_total Total operations processed per tenant\n\
+             # TYPE qorkv_tenant_ops_total counter\n\
+             # HELP qorkv_tenant_spilled_keys_total Total cold keys spilled to warm disk\n\
+             # TYPE qorkv_tenant_spilled_keys_total counter\n\
+             # HELP qorkv_tenant_promoted_keys_total Total warm disk keys promoted back to RAM\n\
+             # TYPE qorkv_tenant_promoted_keys_total counter\n",
+        );
+
+        for rt in self.tenants.values() {
+            let name = &rt.name;
+            out.push_str(&format!(
+                "qorkv_tenant_ram_bytes{{tenant=\"{name}\"}} {}\n",
+                rt.ram_bytes.load(Ordering::Relaxed)
+            ));
+            out.push_str(&format!(
+                "qorkv_tenant_disk_bytes{{tenant=\"{name}\"}} {}\n",
+                rt.disk_bytes.load(Ordering::Relaxed)
+            ));
+            out.push_str(&format!(
+                "qorkv_tenant_keys{{tenant=\"{name}\"}} {}\n",
+                rt.keys.load(Ordering::Relaxed)
+            ));
+            out.push_str(&format!(
+                "qorkv_tenant_ops_total{{tenant=\"{name}\"}} {}\n",
+                rt.ops_total.load(Ordering::Relaxed)
+            ));
+            out.push_str(&format!(
+                "qorkv_tenant_spilled_keys_total{{tenant=\"{name}\"}} {}\n",
+                rt.spilled_keys.load(Ordering::Relaxed)
+            ));
+            out.push_str(&format!(
+                "qorkv_tenant_promoted_keys_total{{tenant=\"{name}\"}} {}\n",
+                rt.promoted_keys.load(Ordering::Relaxed)
+            ));
+        }
+
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::engine::{EngineConfig, QorkvEngine};
+    use crate::security::{TenantConfig, TenantId};
+    use tempfile::tempdir;
+
+    fn v2_engine(dir: std::path::PathBuf, enable_wal: bool, ram_limit: usize) -> QorkvEngine {
+        QorkvEngine::new(EngineConfig {
+            shards: 16,
+            disk_dir: dir,
+            enable_wal,
+            tenants: vec![TenantConfig {
+                id: 1,
+                name: "tenant_a".to_string(),
+                token: "tok1".to_string(),
+                ram_limit_bytes: ram_limit,
+                disk_limit_bytes: 32 * 1024 * 1024,
+                max_qps: 100_000,
+                encrypt_at_rest: true,
+                encryption_key_hex: Some("22".repeat(32)),
+                users: vec![],
+            }],
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn wal_crash_recovery_restores_live_keys_after_restart() {
+        let dir = tempdir().unwrap();
+        {
+            let eng = v2_engine(dir.path().to_path_buf(), true, 16 * 1024 * 1024);
+            eng.set(TenantId(1), "item:42", b"399.90", None, false)
+                .unwrap();
+            eng.set(TenantId(1), "temp", b"gone", None, false).unwrap();
+            eng.del(TenantId(1), &["temp".to_string()]).unwrap();
+        }
+        // Re-open engine from disk WAL
+        let recovered = v2_engine(dir.path().to_path_buf(), true, 16 * 1024 * 1024);
+        assert_eq!(
+            recovered.get(TenantId(1), "item:42").unwrap().unwrap(),
+            b"399.90"
+        );
+        assert!(recovered.get(TenantId(1), "temp").unwrap().is_none());
+    }
+
+    #[test]
+    fn zset_bloom_native_epoch_idempotent_and_prometheus_metrics() {
+        let dir = tempdir().unwrap();
+        let eng = v2_engine(dir.path().to_path_buf(), false, 16 * 1024 * 1024);
+
+        // ZSET
+        eng.zadd(TenantId(1), "leaderboard", 120.0, "prod:1")
+            .unwrap();
+        eng.zadd(TenantId(1), "leaderboard", 45.0, "prod:2")
+            .unwrap();
+        eng.zadd(TenantId(1), "leaderboard", 300.0, "prod:3")
+            .unwrap();
+        let top = eng.zrange(TenantId(1), "leaderboard", 0, -1).unwrap();
+        assert_eq!(top[0].0, "prod:2");
+        assert_eq!(top[2].0, "prod:3");
+        assert_eq!(
+            eng.zscore(TenantId(1), "leaderboard", "prod:1").unwrap(),
+            Some(120.0)
+        );
+
+        // Bloom Filter
+        assert!(!eng.bf_exists(TenantId(1), "seen_ids", b"YAZ2026").unwrap());
+        assert!(eng.bf_add(TenantId(1), "seen_ids", b"YAZ2026").unwrap());
+        assert!(eng.bf_exists(TenantId(1), "seen_ids", b"YAZ2026").unwrap());
+
+        // Native Epoch & Idempotent
+        assert_eq!(eng.epoch_bump(TenantId(1), "pricing").unwrap(), 1);
+        assert_eq!(eng.epoch_bump(TenantId(1), "pricing").unwrap(), 2);
+        let (claimed1, v1) = eng
+            .idempotent_claim(TenantId(1), "tx99", b"paid", 60_000)
+            .unwrap();
+        let (claimed2, v2) = eng
+            .idempotent_claim(TenantId(1), "tx99", b"dup", 60_000)
+            .unwrap();
+        assert!(claimed1);
+        assert!(!claimed2);
+        assert_eq!(v1, b"paid");
+        assert_eq!(v2, b"paid");
+
+        // Prometheus metrics
+        let prom = eng.prometheus_metrics();
+        assert!(prom.contains("qorkv_tenant_ram_bytes{tenant=\"tenant_a\"}"));
+        assert!(prom.contains("qorkv_tenant_ops_total{tenant=\"tenant_a\"}"));
+    }
+
+    #[test]
+    fn disk_compaction_reclaims_dead_warm_slab_bytes() {
+        let dir = tempdir().unwrap();
+        let eng = v2_engine(dir.path().to_path_buf(), false, 4096);
+        let payload = b"acme-compact-test-payload-".repeat(25);
+        for i in 0..40 {
+            eng.set(TenantId(1), &format!("k:{i}"), &payload, None, false)
+                .unwrap();
+        }
+        // Delete some of the earliest spilled keys while leaving newer spilled keys live
+        for i in 0..10 {
+            eng.del(TenantId(1), &[format!("k:{i}")]).unwrap();
+        }
+        let before = eng.memory_stats(TenantId(1)).unwrap().disk_bytes;
+        let (live_count, after) = eng.compact_tenant_disk(TenantId(1)).unwrap();
+        assert!(live_count > 0);
+        assert!(after < before);
+        assert_eq!(eng.get(TenantId(1), "k:39").unwrap().unwrap(), payload);
+    }
+
+    #[test]
+    fn live_aes256_gcm_rekey_preserves_spilled_data() {
+        let dir = tempdir().unwrap();
+        let eng = v2_engine(dir.path().to_path_buf(), false, 4096);
+        let payload = b"zero-downtime-rekey-payload-".repeat(25);
+        for i in 0..35 {
+            eng.set(TenantId(1), &format!("rk:{i}"), &payload, None, false)
+                .unwrap();
+        }
+        let new_hex = "99".repeat(32);
+        let (rekeyed, disk_bytes) = eng.rekey_tenant(TenantId(1), &new_hex).unwrap();
+        assert!(rekeyed > 0);
+        assert!(disk_bytes > 0);
+        // Spilled and hot keys must remain readable under the rotated key
+        for i in 0..35 {
+            assert_eq!(
+                eng.get(TenantId(1), &format!("rk:{i}")).unwrap().unwrap(),
+                payload
+            );
+        }
+    }
+
+    #[test]
+    fn snapshot_plus_wal_hybrid_recovery_restores_pre_and_post_snapshot_keys() {
+        let dir = tempdir().unwrap();
+        {
+            let eng = v2_engine(dir.path().to_path_buf(), true, 16 * 1024 * 1024);
+            eng.set(TenantId(1), "snap:1", b"before-snapshot", None, false)
+                .unwrap();
+            let (saved_keys, saved_bytes) = eng.save_snapshot().unwrap();
+            assert_eq!(saved_keys, 1);
+            assert!(saved_bytes > 20);
+            // Post-snapshot write goes only to fresh truncated WAL
+            eng.set(TenantId(1), "wal:2", b"after-snapshot", None, false)
+                .unwrap();
+        }
+        // Re-open engine: loads snapshot first, then replays post-snapshot WAL delta
+        let recovered = v2_engine(dir.path().to_path_buf(), true, 16 * 1024 * 1024);
+        assert_eq!(
+            recovered.get(TenantId(1), "snap:1").unwrap().unwrap(),
+            b"before-snapshot"
+        );
+        assert_eq!(
+            recovered.get(TenantId(1), "wal:2").unwrap().unwrap(),
+            b"after-snapshot"
+        );
+    }
+}

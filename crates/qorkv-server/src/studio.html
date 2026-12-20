@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>QorKV Studio — Zero-Trust Hybrid DB Management</title>
+<style>
+  :root { --bg:#0b1120; --card:#111827; --border:#1f2937; --text:#f8fafc; --muted:#94a3b8; --accent:#38bdf8; --ok:#22c55e; --warn:#f59e0b; --danger:#ef4444; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  body { font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); min-height:100vh; }
+  header { display:flex; align-items:center; justify-content:space-between; padding:14px 24px; border-bottom:1px solid var(--border); background:#0f172a; }
+  .brand { font-weight:800; font-size:18px; letter-spacing:.5px; display:flex; align-items:center; gap:10px; }
+  .pill { font-size:11px; padding:3px 8px; border-radius:999px; background:#0ea5e922; color:var(--accent); border:1px solid #0ea5e955; }
+  .auth-bar { display:flex; gap:8px; align-items:center; }
+  input, button { font-family:inherit; font-size:13px; border-radius:8px; border:1px solid var(--border); padding:7px 11px; }
+  input { background:#020617; color:var(--text); }
+  button { cursor:pointer; font-weight:600; background:var(--accent); color:#020617; border:none; }
+  button.sec { background:#1e293b; color:var(--text); border:1px solid #334155; }
+  button.danger { background:#7f1d1d; color:#fecaca; border:1px solid #dc2626; }
+  main { max-width:1360px; margin:20px auto; padding:0 20px 40px; display:grid; gap:16px; }
+  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:12px; }
+  .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px; }
+  .kpi-label { font-size:12px; color:var(--muted); margin-bottom:6px; }
+  .kpi-val { font-size:24px; font-weight:800; }
+  .bar { height:6px; background:#1e293b; border-radius:99px; margin-top:8px; overflow:hidden; }
+  .bar > div { height:100%; background:linear-gradient(90deg,#38bdf8,#818cf8); }
+  .grid-2 { display:grid; grid-template-columns:1.4fr 1fr; gap:16px; }
+  @media(max-width:960px){ .grid-2 { grid-template-columns:1fr; } }
+  table { width:100%; border-collapse:collapse; font-size:13px; margin-top:10px; }
+  th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--border); }
+  th { color:var(--muted); font-size:11px; text-transform:uppercase; }
+  .badge { font-size:11px; padding:2px 7px; border-radius:6px; font-weight:600; background:#1e293b; color:#e2e8f0; }
+  .b-lz4 { background:#064e3b; color:#6ee7b7; }
+  .b-warm_disk { background:#78350f; color:#fcd34d; }
+  .b-inline { background:#1e3a8a; color:#93c5fd; }
+  pre { background:#020617; border:1px solid var(--border); border-radius:8px; padding:12px; font-size:12px; overflow:auto; max-height:280px; color:#a5f3fc; margin-top:10px; }
+  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">QorKV Studio <span class="pill">Zero-Trust • Hybrid RAM+Disk</span></div>
+  <div class="auth-bar">
+    <input id="tenant" placeholder="Tenant (e.g. tenant_a)" value="tenant_a">
+    <input id="token" type="password" placeholder="Tenant Token">
+    <button onclick="connect()">Connect</button>
+  </div>
+</header>
+<main>
+  <div class="kpis">
+    <div class="card"><div class="kpi-label">Hot RAM Usage</div><div class="kpi-val" id="kRam">—</div><div class="bar"><div id="ramBar" style="width:0%"></div></div></div>
+    <div class="card"><div class="kpi-label">Warm Disk Slab</div><div class="kpi-val" id="kDisk">—</div><div class="kpi-label" id="kSpill" style="margin-top:6px">Spilled: 0 | Promoted: 0</div></div>
+    <div class="card"><div class="kpi-label">Live Keys</div><div class="kpi-val" id="kKeys">—</div></div>
+    <div class="card"><div class="kpi-label">Total Operations</div><div class="kpi-val" id="kOps">—</div></div>
+  </div>
+  <div class="grid-2">
+    <div class="card">
+      <div class="row" style="justify-content:space-between">
+        <strong>Key & Data Explorer</strong>
+        <div class="row">
+          <input id="prefix" placeholder="Prefix filter (e.g. item:)" oninput="loadKeys()">
+          <button class="sec" onclick="loadAll()">Refresh</button>
+          <button class="sec" onclick="runCmd('QOR.COMPACT')">Compact Disk</button>
+          <button class="danger" onclick="if(confirm('Flush ONLY this tenant?')) runCmd('FLUSHDB')">Flush Tenant</button>
+        </div>
+      </div>
+      <table>
+        <thead><tr><th>Key</th><th>Storage</th><th>RAM</th><th>TTL</th><th></th></tr></thead>
+        <tbody id="keyRows"><tr><td colspan="5" style="color:var(--muted)">Authenticate with your tenant token to inspect keys.</td></tr></tbody>
+      </table>
+      <pre id="inspector">Click "Inspect" on any key to preview value...</pre>
+    </div>
+    <div class="card">
+      <strong>Web CLI Console</strong>
+      <div class="row" style="margin-top:10px">
+        <input id="cliInput" style="flex:1" placeholder='e.g. SET item:42 "249.90" EX 300  |  QOR.EPOCH.BUMP pricing' onkeydown="if(event.key==='Enter') execCli()">
+        <button onclick="execCli()">Run</button>
+      </div>
+      <pre id="cliOut">Ready. Try: INFO, QOR.HOTKEYS 10, QOR.EPOCH.BUMP pricing</pre>
+      <div style="margin-top:16px">
+        <strong>Hot Keys & Big Keys (&gt;64 KiB)</strong>
+        <pre id="hotOut">—</pre>
+      </div>
+    </div>
+  </div>
+</main>
+<script>
+function hdrs(){ return { 'X-QorKV-Tenant': document.getElementById('tenant').value.trim(), 'X-QorKV-Token': document.getElementById('token').value.trim(), 'Content-Type':'application/json' }; }
+function fmtBytes(b){ if(b>1048576) return (b/1048576).toFixed(2)+' MiB'; if(b>1024) return (b/1024).toFixed(1)+' KiB'; return b+' B'; }
+async function connect(){ await loadAll(); }
+async function loadAll(){
+  const r = await fetch('/api/v1/overview', { headers: hdrs() });
+  const j = await r.json();
+  if(!j.ok){ document.getElementById('cliOut').textContent = 'Auth error: ' + j.error; return; }
+  const d = j.data;
+  document.getElementById('kRam').textContent = fmtBytes(d.ram_bytes) + ' / ' + fmtBytes(d.ram_limit_bytes);
+  const pct = d.ram_limit_bytes > 0 ? Math.min(100, (d.ram_bytes / d.ram_limit_bytes) * 100) : 0;
+  document.getElementById('ramBar').style.width = pct.toFixed(1) + '%';
+  document.getElementById('kDisk').textContent = fmtBytes(d.disk_bytes);
+  document.getElementById('kSpill').textContent = 'Spilled: ' + d.spilled_keys + ' | Promoted: ' + d.promoted_keys;
+  document.getElementById('kKeys').textContent = d.keys;
+  document.getElementById('kOps').textContent = d.ops_total;
+  document.getElementById('hotOut').textContent = JSON.stringify({ hot_keys: d.top_hot_keys, big_keys: d.big_keys }, null, 2);
+  await loadKeys();
+}
+async function loadKeys(){
+  const p = encodeURIComponent(document.getElementById('prefix').value.trim());
+  const r = await fetch('/api/v1/keys?limit=100&prefix=' + p, { headers: hdrs() });
+  const j = await r.json();
+  if(!j.ok) return;
+  const tb = document.getElementById('keyRows');
+  tb.textContent = '';
+  if(!j.keys.length){
+    const tr = document.createElement('tr');
+    const td = document.createElement('td');
+    td.colSpan = 5; td.style.color = 'var(--muted)'; td.textContent = 'No keys found.';
+    tr.appendChild(td); tb.appendChild(tr); return;
+  }
+  for(const k of j.keys){
+    const tr = document.createElement('tr');
+    const tdKey = document.createElement('td');
+    const code = document.createElement('code'); code.textContent = k.key; tdKey.appendChild(code);
+    const tdKind = document.createElement('td');
+    const badge = document.createElement('span'); badge.className = 'badge b-' + String(k.kind).replace(/[^a-z0-9_]/gi,''); badge.textContent = k.kind; tdKind.appendChild(badge);
+    const tdRam = document.createElement('td'); tdRam.textContent = fmtBytes(k.ram_bytes);
+    const tdTtl = document.createElement('td'); tdTtl.textContent = k.ttl_secs === null ? '∞' : (k.ttl_secs + 's');
+    const tdAct = document.createElement('td');
+    const btn = document.createElement('button'); btn.className = 'sec'; btn.textContent = 'Inspect';
+    btn.addEventListener('click', () => inspectKey(encodeURIComponent(k.key)));
+    tdAct.appendChild(btn);
+    tr.append(tdKey, tdKind, tdRam, tdTtl, tdAct);
+    tb.appendChild(tr);
+  }
+}
+async function inspectKey(ek){
+  const r = await fetch('/api/v1/key?k=' + ek, { headers: hdrs() });
+  document.getElementById('inspector').textContent = JSON.stringify(await r.json(), null, 2);
+}
+async function execCli(){
+  const cmd = document.getElementById('cliInput').value.trim();
+  if(!cmd) return;
+  await runCmd(cmd);
+}
+async function runCmd(cmd){
+  const r = await fetch('/api/v1/cli', { method:'POST', headers: hdrs(), body: JSON.stringify({ command: cmd }) });
+  document.getElementById('cliOut').textContent = '> ' + cmd + '\n' + JSON.stringify(await r.json(), null, 2);
+  await loadAll();
+}
+</script>
+</body>
+</html>

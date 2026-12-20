@@ -1,0 +1,18 @@
+name: Feature Request
+description: Propose a new data structure, protocol command, or performance improvement
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What SaaS/multi-tenant or systems problem does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed Design
+      description: Command signature, RAM/security impact, and compatibility notes.
+    validations:
+      required: true
