@@ -43,8 +43,9 @@ pub fn try_parse_command(
     }
 
     let mut cursor = first_crlf + 2;
-    let mut args = Vec::with_capacity(arg_count);
+    let mut spans: Vec<(usize, usize)> = Vec::with_capacity(arg_count);
 
+    // Zero-allocation scan pass: verify the entire frame is present before copying any bulk slices.
     for _ in 0..arg_count {
         if cursor >= buf.len() {
             return Ok(None);
@@ -67,19 +68,28 @@ pub fn try_parse_command(
         }
 
         let data_start = len_crlf + 2;
-        let data_end = data_start + bulk_len;
-        if buf.len() < data_end + 2 {
+        let Some(data_end) = data_start.checked_add(bulk_len) else {
+            return Err(ProtoError::FrameTooLarge(max_frame_bytes));
+        };
+        let Some(next_cursor) = data_end.checked_add(2) else {
+            return Err(ProtoError::FrameTooLarge(max_frame_bytes));
+        };
+        if buf.len() < next_cursor {
             return Ok(None);
         }
-        if &buf[data_end..data_end + 2] != b"\r\n" {
+        if &buf[data_end..next_cursor] != b"\r\n" {
             return Err(ProtoError::Malformed(
                 "missing bulk trailing CRLF".to_string(),
             ));
         }
-        args.push(buf[data_start..data_end].to_vec());
-        cursor = data_end + 2;
+        spans.push((data_start, data_end));
+        cursor = next_cursor;
     }
 
+    let mut args = Vec::with_capacity(arg_count);
+    for (s, e) in spans {
+        args.push(buf[s..e].to_vec());
+    }
     buf.advance(cursor);
     parse_args(args).map(Some)
 }
@@ -762,6 +772,79 @@ fn parse_args(args: Vec<Vec<u8>>) -> Result<Command, ProtoError> {
             Ok(Command::Publish {
                 channel: as_str(&args[1])?,
                 payload: args[2].clone(),
+            })
+        }
+        "QOR.QUEUE.PUSH" => {
+            if args.len() < 3 || args.len() > 5 {
+                return Err(ProtoError::WrongArity("QOR.QUEUE.PUSH".to_string()));
+            }
+            let delay_ms = if args.len() >= 4 {
+                as_str(&args[3])?
+                    .parse::<u64>()
+                    .map_err(|_| ProtoError::Malformed("invalid delay_ms".to_string()))?
+            } else {
+                0
+            };
+            let max_retries = if args.len() == 5 {
+                as_str(&args[4])?
+                    .parse::<u32>()
+                    .map_err(|_| ProtoError::Malformed("invalid max_retries".to_string()))?
+            } else {
+                3
+            };
+            Ok(Command::QorQueuePush {
+                queue: as_str(&args[1])?,
+                payload: args[2].clone(),
+                delay_ms,
+                max_retries,
+            })
+        }
+        "QOR.QUEUE.POP" => {
+            if args.len() < 2 || args.len() > 3 {
+                return Err(ProtoError::WrongArity("QOR.QUEUE.POP".to_string()));
+            }
+            let visibility_timeout_ms = if args.len() == 3 {
+                as_str(&args[2])?.parse::<u64>().map_err(|_| {
+                    ProtoError::Malformed("invalid visibility_timeout_ms".to_string())
+                })?
+            } else {
+                30_000
+            };
+            Ok(Command::QorQueuePop {
+                queue: as_str(&args[1])?,
+                visibility_timeout_ms,
+            })
+        }
+        "QOR.QUEUE.ACK" => {
+            if args.len() != 3 {
+                return Err(ProtoError::WrongArity("QOR.QUEUE.ACK".to_string()));
+            }
+            let job_id = as_str(&args[2])?
+                .parse::<u64>()
+                .map_err(|_| ProtoError::Malformed("invalid job_id".to_string()))?;
+            Ok(Command::QorQueueAck {
+                queue: as_str(&args[1])?,
+                job_id,
+            })
+        }
+        "QOR.QUEUE.NACK" => {
+            if args.len() != 3 {
+                return Err(ProtoError::WrongArity("QOR.QUEUE.NACK".to_string()));
+            }
+            let job_id = as_str(&args[2])?
+                .parse::<u64>()
+                .map_err(|_| ProtoError::Malformed("invalid job_id".to_string()))?;
+            Ok(Command::QorQueueNack {
+                queue: as_str(&args[1])?,
+                job_id,
+            })
+        }
+        "QOR.QUEUE.INFO" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("QOR.QUEUE.INFO".to_string()));
+            }
+            Ok(Command::QorQueueInfo {
+                queue: as_str(&args[1])?,
             })
         }
         "SUBSCRIBE" => {

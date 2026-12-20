@@ -1,10 +1,15 @@
 use qorkv_core::engine::QorkvEngine;
 use qorkv_core::replication::ReplEvent;
 use serde::Deserialize;
+use std::fs::File;
+use std::io::BufReader as StdBufReader;
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
+use tokio_rustls::rustls::pki_types::ServerName;
+use tokio_rustls::rustls::{ClientConfig, RootCertStore};
+use tokio_rustls::TlsConnector;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct ReplicationConfig {
@@ -15,13 +20,22 @@ pub struct ReplicationConfig {
     pub auth_token: String,
     #[serde(default = "default_poll_ms")]
     pub poll_interval_ms: u64,
+    /// Enable TLS 1.3 encrypted replication transport to the Primary node.
+    #[serde(default)]
+    pub tls_enabled: bool,
+    /// Optional PEM CA certificate path to trust when `tls_enabled = true`.
+    #[serde(default)]
+    pub tls_ca_cert_path: Option<String>,
+    /// Optional SNI hostname override (defaults to host part of `replica_of`).
+    #[serde(default)]
+    pub tls_server_name: Option<String>,
 }
 
 fn default_poll_ms() -> u64 {
     25
 }
 
-/// Spawns a resilient asynchronous Primary -> Replica WAL streaming task.
+/// Spawns a resilient asynchronous Primary -> Replica WAL streaming task (TCP or TLS 1.3).
 pub fn spawn_replica_sync(engine: Arc<QorkvEngine>, cfg: ReplicationConfig) {
     engine.set_read_only(true);
     tokio::spawn(async move {
@@ -39,6 +53,27 @@ pub fn spawn_replica_sync(engine: Arc<QorkvEngine>, cfg: ReplicationConfig) {
     });
 }
 
+fn build_tls_connector(ca_path: Option<&str>) -> std::io::Result<TlsConnector> {
+    let mut roots = RootCertStore::empty();
+    if let Some(path) = ca_path {
+        let mut reader = StdBufReader::new(File::open(path)?);
+        let certs: Vec<_> = rustls_pemfile::certs(&mut reader).collect::<Result<Vec<_>, _>>()?;
+        for c in certs {
+            roots.add(c).map_err(|e| {
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string())
+            })?;
+        }
+    }
+    #[allow(deprecated)]
+    let provider = Arc::new(tokio_rustls::rustls::crypto::ring::default_provider());
+    let client_cfg = ClientConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()))?
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+    Ok(TlsConnector::from(Arc::new(client_cfg)))
+}
+
 async fn run_sync_session(
     engine: &QorkvEngine,
     cfg: &ReplicationConfig,
@@ -47,7 +82,35 @@ async fn run_sync_session(
 ) -> Result<(), std::io::Error> {
     let stream = TcpStream::connect(&cfg.replica_of).await?;
     let _ = stream.set_nodelay(true);
-    let (read_half, mut write_half) = stream.into_split();
+
+    if cfg.tls_enabled {
+        let connector = build_tls_connector(cfg.tls_ca_cert_path.as_deref())?;
+        let host = cfg
+            .tls_server_name
+            .as_deref()
+            .or_else(|| cfg.replica_of.split(':').next())
+            .unwrap_or("localhost")
+            .to_string();
+        let server_name = ServerName::try_from(host)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()))?;
+        let tls_stream = connector.connect(server_name, stream).await?;
+        run_sync_on_stream(engine, cfg, offset, poll, tls_stream).await
+    } else {
+        run_sync_on_stream(engine, cfg, offset, poll, stream).await
+    }
+}
+
+async fn run_sync_on_stream<S>(
+    engine: &QorkvEngine,
+    cfg: &ReplicationConfig,
+    offset: &mut u64,
+    poll: Duration,
+    stream: S,
+) -> Result<(), std::io::Error>
+where
+    S: AsyncRead + AsyncWrite + Unpin,
+{
+    let (read_half, mut write_half) = tokio::io::split(stream);
     let mut reader = BufReader::new(read_half);
 
     // 1. Zero-Trust AUTH

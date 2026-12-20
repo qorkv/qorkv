@@ -158,6 +158,27 @@ pub enum Command {
     VecInfo {
         index: String,
     },
+    QorQueuePush {
+        queue: String,
+        payload: Vec<u8>,
+        delay_ms: u64,
+        max_retries: u32,
+    },
+    QorQueuePop {
+        queue: String,
+        visibility_timeout_ms: u64,
+    },
+    QorQueueAck {
+        queue: String,
+        job_id: u64,
+    },
+    QorQueueNack {
+        queue: String,
+        job_id: u64,
+    },
+    QorQueueInfo {
+        queue: String,
+    },
     QorAuditVerify,
     QorMetrics,
     QorHotKeys {

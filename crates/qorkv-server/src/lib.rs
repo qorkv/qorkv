@@ -1009,6 +1009,70 @@ fn execute_command_with_broker(
                         Err(e) => Reply::Error(format!("ERR {e}")),
                     }
                 }
+                Command::QorQueuePush {
+                    queue,
+                    payload,
+                    delay_ms,
+                    max_retries,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&queue]) {
+                        return err;
+                    }
+                    match engine.queue_push(tid, &queue, payload, delay_ms, max_retries) {
+                        Ok(id) => Reply::Integer(id as i64),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorQueuePop {
+                    queue,
+                    visibility_timeout_ms,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&queue]) {
+                        return err;
+                    }
+                    match engine.queue_pop(tid, &queue, visibility_timeout_ms) {
+                        Ok(Some(job)) => Reply::Array(vec![
+                            Reply::Integer(job.id as i64),
+                            Reply::Bulk(job.payload),
+                            Reply::Integer(job.attempts as i64),
+                        ]),
+                        Ok(None) => Reply::Nil,
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorQueueAck { queue, job_id } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&queue]) {
+                        return err;
+                    }
+                    match engine.queue_ack(tid, &queue, job_id) {
+                        Ok(ok) => Reply::Integer(if ok { 1 } else { 0 }),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorQueueNack { queue, job_id } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&queue]) {
+                        return err;
+                    }
+                    match engine.queue_nack(tid, &queue, job_id) {
+                        Ok(Some(state)) => Reply::Simple(state.to_string()),
+                        Ok(None) => Reply::Nil,
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorQueueInfo { queue } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&queue]) {
+                        return err;
+                    }
+                    match engine.queue_info(tid, &queue) {
+                        Ok((ready, delayed, inflight, dlq)) => Reply::Array(vec![
+                            Reply::Integer(ready as i64),
+                            Reply::Integer(delayed as i64),
+                            Reply::Integer(inflight as i64),
+                            Reply::Integer(dlq as i64),
+                        ]),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
                 Command::QorAuditVerify => {
                     if let Some(err) = check_rbac(principal, Permission::Ops, &[]) {
                         engine.audit_record(
@@ -1292,6 +1356,7 @@ fn approx_cmd_bytes(c: &Command) -> usize {
         } => index.len() + id.len() + vector.len() + meta.as_ref().map(Vec::len).unwrap_or(0) + 64,
         Command::VecSearch { index, vector, .. } => index.len() + vector.len() + 64,
         Command::Publish { channel, payload } => channel.len() + payload.len() + 64,
+        Command::QorQueuePush { queue, payload, .. } => queue.len() + payload.len() + 64,
         _ => 128,
     }
 }

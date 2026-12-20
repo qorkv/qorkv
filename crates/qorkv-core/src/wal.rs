@@ -1,4 +1,7 @@
 use crate::CoreError;
+use aes_gcm::aead::{Aead, KeyInit};
+use aes_gcm::{Aes256Gcm, Nonce};
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
@@ -33,7 +36,28 @@ impl WalOp {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+enum WalRecord {
+    Plain(WalOp),
+    Encrypted {
+        tenant_id: u32,
+        nonce: [u8; 12],
+        ciphertext: Vec<u8>,
+    },
+}
+
+fn derive_wal_key(master: &[u8; 32], tenant_id: u32) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    hasher.update(b"qorkv-wal-kdf-v1");
+    hasher.update(tenant_id.to_be_bytes());
+    hasher.update(master);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&hasher.finalize());
+    out
+}
+
 /// Crash-safe append-only Write-Ahead Log framed with [4B len][32B SHA-256][MessagePack payload].
+/// Supports per-tenant AES-256-GCM encryption at rest when a tenant encryption key is provided.
 pub struct WriteAheadLog {
     path: PathBuf,
     file: Mutex<File>,
@@ -51,7 +75,31 @@ impl WriteAheadLog {
     }
 
     pub fn append(&self, op: &WalOp) -> Result<(), CoreError> {
-        let payload = rmp_serde::to_vec(op).map_err(|e| CoreError::Codec(e.to_string()))?;
+        self.append_with_key(op, None)
+    }
+
+    pub fn append_with_key(&self, op: &WalOp, key: Option<[u8; 32]>) -> Result<(), CoreError> {
+        let record = if let Some(master) = key {
+            let tid = op.tenant_id();
+            let subkey = derive_wal_key(&master, tid);
+            let cipher =
+                Aes256Gcm::new_from_slice(&subkey).map_err(|e| CoreError::Crypto(e.to_string()))?;
+            let plain = rmp_serde::to_vec(op).map_err(|e| CoreError::Codec(e.to_string()))?;
+            let mut nonce_bytes = [0u8; 12];
+            rand::thread_rng().fill_bytes(&mut nonce_bytes);
+            let ciphertext = cipher
+                .encrypt(Nonce::from_slice(&nonce_bytes), plain.as_slice())
+                .map_err(|e| CoreError::Crypto(e.to_string()))?;
+            WalRecord::Encrypted {
+                tenant_id: tid,
+                nonce: nonce_bytes,
+                ciphertext,
+            }
+        } else {
+            WalRecord::Plain(op.clone())
+        };
+
+        let payload = rmp_serde::to_vec(&record).map_err(|e| CoreError::Codec(e.to_string()))?;
         let digest = Sha256::digest(&payload);
         let mut frame = Vec::with_capacity(36 + payload.len());
         frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
@@ -66,8 +114,16 @@ impl WriteAheadLog {
         Ok(())
     }
 
-    /// Replays all valid framed WAL records, stopping gracefully if the tail was torn on crash.
+    /// Replays all valid framed WAL records (plain only; use `replay_with_keys` for encrypted tenants).
     pub fn replay(&self) -> Result<Vec<WalOp>, CoreError> {
+        self.replay_with_keys(|_| None)
+    }
+
+    /// Replays all valid framed WAL records, decrypting encrypted tenant records via `key_lookup`.
+    pub fn replay_with_keys<F>(&self, key_lookup: F) -> Result<Vec<WalOp>, CoreError>
+    where
+        F: Fn(u32) -> Option<[u8; 32]>,
+    {
         let file = match File::open(&self.path) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
@@ -100,8 +156,30 @@ impl WriteAheadLog {
                 break; // Corrupted or tampered WAL record
             }
 
-            if let Ok(op) = rmp_serde::from_slice::<WalOp>(&payload) {
-                ops.push(op);
+            if let Ok(rec) = rmp_serde::from_slice::<WalRecord>(&payload) {
+                match rec {
+                    WalRecord::Plain(op) => ops.push(op),
+                    WalRecord::Encrypted {
+                        tenant_id,
+                        nonce,
+                        ciphertext,
+                    } => {
+                        if let Some(master) = key_lookup(tenant_id) {
+                            let subkey = derive_wal_key(&master, tenant_id);
+                            if let Ok(cipher) = Aes256Gcm::new_from_slice(&subkey) {
+                                if let Ok(plain) =
+                                    cipher.decrypt(Nonce::from_slice(&nonce), ciphertext.as_slice())
+                                {
+                                    if let Ok(op) = rmp_serde::from_slice::<WalOp>(&plain) {
+                                        ops.push(op);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if let Ok(legacy_op) = rmp_serde::from_slice::<WalOp>(&payload) {
+                ops.push(legacy_op);
             }
         }
 
@@ -154,5 +232,32 @@ mod tests {
 
         let replayed = wal.replay().unwrap();
         assert_eq!(replayed, vec![op1, op2]);
+    }
+
+    #[test]
+    fn encrypted_wal_hides_plaintext_on_disk_and_replays_with_key() {
+        let dir = tempdir().unwrap();
+        let wal = WriteAheadLog::open(dir.path().to_path_buf()).unwrap();
+        let key = [0x42u8; 32];
+
+        let op = WalOp::Set {
+            tenant_id: 7,
+            key: "vault:secret".to_string(),
+            value: b"SUPER_CONFIDENTIAL_TOKEN_9988".to_vec(),
+            expires_at_ms: None,
+        };
+        wal.append_with_key(&op, Some(key)).unwrap();
+
+        // Raw WAL bytes on disk must NOT contain the plaintext secret
+        let raw = fs::read(&wal.path).unwrap();
+        let raw_str = String::from_utf8_lossy(&raw);
+        assert!(!raw_str.contains("SUPER_CONFIDENTIAL_TOKEN_9988"));
+        assert!(!raw_str.contains("vault:secret"));
+
+        // Replaying with the tenant key restores the exact record
+        let replayed = wal
+            .replay_with_keys(|tid| if tid == 7 { Some(key) } else { None })
+            .unwrap();
+        assert_eq!(replayed, vec![op]);
     }
 }

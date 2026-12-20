@@ -3,6 +3,7 @@ use crate::audit::AuditLog;
 use crate::disk_slab::WarmDiskSlab;
 use crate::doc_query::DocStore;
 use crate::metrics::HotKeyDetector;
+use crate::queue::{JobQueueStore, QueueJob};
 use crate::ratelimit::SlidingWindowRateLimiter;
 use crate::replication::{ReplEvent, ReplicationLog};
 use crate::s3fifo::S3Fifo;
@@ -73,6 +74,7 @@ pub(crate) struct TenantRuntime {
     pub(crate) docs: RwLock<DocStore>,
     pub(crate) vectors: RwLock<VectorStore>,
     pub(crate) rate_limiter: Mutex<SlidingWindowRateLimiter>,
+    pub(crate) queues: Mutex<JobQueueStore>,
 }
 
 pub struct QorkvEngine {
@@ -124,6 +126,7 @@ impl QorkvEngine {
                     docs: RwLock::new(DocStore::default()),
                     vectors: RwLock::new(VectorStore::default()),
                     rate_limiter: Mutex::new(SlidingWindowRateLimiter::default()),
+                    queues: Mutex::new(JobQueueStore::default()),
                 },
             );
         }
@@ -155,9 +158,18 @@ impl QorkvEngine {
         Ok(engine)
     }
 
+    fn tenant_encryption_key(&self, tid: u32) -> Option<[u8; 32]> {
+        self.tenants
+            .get(&TenantId(tid))
+            .and_then(|rt| rt.slab.master_key_bytes())
+    }
+
     fn load_snapshot_if_present(&self) -> Result<(), CoreError> {
         let now = Self::now_ms();
-        for item in self.snapshot.load()? {
+        for item in self
+            .snapshot
+            .load_with_keys(|tid| self.tenant_encryption_key(tid))?
+        {
             if is_expired(item.expires_at_ms, now) {
                 continue;
             }
@@ -211,7 +223,9 @@ impl QorkvEngine {
             }
         }
         let count = items.len();
-        let disk_bytes = self.snapshot.write(&items)?;
+        let disk_bytes = self
+            .snapshot
+            .write_with_keys(&items, |tid| self.tenant_encryption_key(tid))?;
         if let Some(wal) = &self.wal {
             wal.truncate()?;
         }
@@ -223,7 +237,7 @@ impl QorkvEngine {
             return Ok(());
         };
         let now = Self::now_ms();
-        for op in wal.replay()? {
+        for op in wal.replay_with_keys(|tid| self.tenant_encryption_key(tid))? {
             match op {
                 WalOp::Set {
                     tenant_id,
@@ -462,7 +476,7 @@ impl QorkvEngine {
                 expires_at_ms,
             };
             if let Some(wal) = &self.wal {
-                wal.append(&op)?;
+                wal.append_with_key(&op, self.tenant_encryption_key(tenant.0))?;
             }
             self.repl_log.append(op);
         }
@@ -589,7 +603,7 @@ impl QorkvEngine {
                         key: key.clone(),
                     };
                     if let Some(wal) = &self.wal {
-                        wal.append(&op)?;
+                        wal.append_with_key(&op, self.tenant_encryption_key(tenant.0))?;
                     }
                     self.repl_log.append(op);
                 }
@@ -920,18 +934,96 @@ impl QorkvEngine {
         if let Ok(mut rl) = rt.rate_limiter.lock() {
             rl.clear();
         }
+        if let Ok(mut q) = rt.queues.lock() {
+            q.clear();
+        }
 
         if record_wal {
             let op = WalOp::FlushTenant {
                 tenant_id: tenant.0,
             };
             if let Some(wal) = &self.wal {
-                wal.append(&op)?;
+                wal.append_with_key(&op, self.tenant_encryption_key(tenant.0))?;
             }
             self.repl_log.append(op);
         }
 
         Ok(removed)
+    }
+
+    pub fn queue_push(
+        &self,
+        tenant: TenantId,
+        queue: &str,
+        payload: Vec<u8>,
+        delay_ms: u64,
+        max_retries: u32,
+    ) -> Result<u64, CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut q = rt
+            .queues
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("queue lock poisoned")))?;
+        q.push(queue, payload, delay_ms, max_retries)
+    }
+
+    pub fn queue_pop(
+        &self,
+        tenant: TenantId,
+        queue: &str,
+        visibility_timeout_ms: u64,
+    ) -> Result<Option<QueueJob>, CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut q = rt
+            .queues
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("queue lock poisoned")))?;
+        Ok(q.pop(queue, visibility_timeout_ms))
+    }
+
+    pub fn queue_ack(&self, tenant: TenantId, queue: &str, job_id: u64) -> Result<bool, CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut q = rt
+            .queues
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("queue lock poisoned")))?;
+        Ok(q.ack(queue, job_id))
+    }
+
+    pub fn queue_nack(
+        &self,
+        tenant: TenantId,
+        queue: &str,
+        job_id: u64,
+    ) -> Result<Option<&'static str>, CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut q = rt
+            .queues
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("queue lock poisoned")))?;
+        Ok(q.nack(queue, job_id))
+    }
+
+    pub fn queue_info(
+        &self,
+        tenant: TenantId,
+        queue: &str,
+    ) -> Result<(usize, usize, usize, usize), CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let q = rt
+            .queues
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("queue lock poisoned")))?;
+        Ok(q.info(queue))
     }
 
     pub fn memory_stats(&self, tenant: TenantId) -> Result<TenantMemoryStats, CoreError> {

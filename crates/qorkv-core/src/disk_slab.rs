@@ -94,6 +94,13 @@ impl WarmDiskSlab {
         Ok(Some(cipher))
     }
 
+    pub fn master_key_bytes(&self) -> Option<[u8; 32]> {
+        self.state
+            .lock()
+            .ok()
+            .and_then(|s| s.master_key.as_ref().map(|k| k.0))
+    }
+
     pub fn write(
         &self,
         payload: &[u8],

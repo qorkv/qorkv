@@ -10,6 +10,7 @@ pub mod engine_v2;
 pub mod engine_v3;
 pub mod hll;
 pub mod metrics;
+pub mod queue;
 pub mod ratelimit;
 pub mod replication;
 pub mod s3fifo;

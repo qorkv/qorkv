@@ -438,6 +438,9 @@ async fn v10_primary_to_replica_wal_streaming_and_readonly_guard() {
             auth_tenant_user: "tenant_a".to_string(),
             auth_token: "tok-a".to_string(),
             poll_interval_ms: 10,
+            tls_enabled: false,
+            tls_ca_cert_path: None,
+            tls_server_name: None,
         },
     );
 
