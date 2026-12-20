@@ -59,20 +59,30 @@ impl AuditLog {
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
 
+        let username_s: String = username.chars().take(64).collect();
+        let action_s: String = action.chars().take(64).collect();
+        let outcome_s: String = outcome.chars().take(128).collect();
+
         let mut guard = self
             .state
             .lock()
             .map_err(|_| CoreError::Io(std::io::Error::other("audit mutex poisoned")))?;
         let prev_hash = guard.1.clone();
-        let entry_hash =
-            compute_chain_hash(ts_ms, tenant_id, username, action, outcome, &prev_hash);
+        let entry_hash = compute_chain_hash(
+            ts_ms,
+            tenant_id,
+            &username_s,
+            &action_s,
+            &outcome_s,
+            &prev_hash,
+        );
 
         let ev = AuditEvent {
             ts_ms,
             tenant_id,
-            username: username.to_string(),
-            action: action.to_string(),
-            outcome: outcome.to_string(),
+            username: username_s,
+            action: action_s,
+            outcome: outcome_s,
             prev_hash,
             entry_hash: entry_hash.clone(),
         };

@@ -7,11 +7,13 @@ use std::collections::BinaryHeap;
 
 const MAX_VECTOR_DIM: usize = 4096;
 const MAX_TOP_K: usize = 100;
+const MAX_VECTOR_STORE_BYTES: usize = 32 * 1024 * 1024;
 
 struct VectorRecord {
     /// Pre-normalized L2 unit vector so cosine similarity reduces to a pure SIMD-friendly dot product.
     unit_vec: Box<[f32]>,
     meta: Option<Value>,
+    approx_size: usize,
 }
 
 #[derive(Default)]
@@ -56,10 +58,11 @@ impl Ord for HeapItem {
     }
 }
 
-/// Per-tenant in-memory Vector Search Engine (cosine similarity over pre-normalized f32 embeddings).
+/// Per-tenant in-memory Vector Search Engine (cosine similarity over pre-normalized f32 embeddings, 32 MiB cap).
 #[derive(Default)]
 pub struct VectorStore {
     indexes: HashMap<String, VectorIndex>,
+    approx_bytes: usize,
 }
 
 impl VectorStore {
@@ -74,6 +77,25 @@ impl VectorStore {
             return Err(CoreError::Codec(format!(
                 "vector dimension must be between 1 and {MAX_VECTOR_DIM}"
             )));
+        }
+        let add_bytes = raw_vec
+            .len()
+            .saturating_mul(4)
+            .saturating_add(meta_json.map(|m| m.len().saturating_mul(2)).unwrap_or(0))
+            .saturating_add(id.len())
+            .saturating_add(64);
+        let old_bytes = self
+            .indexes
+            .get(index)
+            .and_then(|i| i.records.get(id))
+            .map(|r| r.approx_size)
+            .unwrap_or(0);
+        let projected = self
+            .approx_bytes
+            .saturating_sub(old_bytes)
+            .saturating_add(add_bytes);
+        if projected > MAX_VECTOR_STORE_BYTES {
+            return Err(CoreError::QuotaExceeded);
         }
         let unit_vec = normalize(raw_vec)?;
         let meta = match meta_json {
@@ -102,8 +124,16 @@ impl VectorStore {
 
         let is_new = idx
             .records
-            .insert(Box::from(id), VectorRecord { unit_vec, meta })
+            .insert(
+                Box::from(id),
+                VectorRecord {
+                    unit_vec,
+                    meta,
+                    approx_size: add_bytes,
+                },
+            )
             .is_none();
+        self.approx_bytes = projected;
         Ok(is_new)
     }
 
@@ -111,7 +141,12 @@ impl VectorStore {
         let Some(idx) = self.indexes.get_mut(index) else {
             return false;
         };
-        idx.records.remove(id).is_some()
+        if let Some(old) = idx.records.remove(id) {
+            self.approx_bytes = self.approx_bytes.saturating_sub(old.approx_size);
+            true
+        } else {
+            false
+        }
     }
 
     pub fn info(&self, index: &str) -> (usize, usize) {
@@ -123,6 +158,7 @@ impl VectorStore {
 
     pub fn clear(&mut self) {
         self.indexes.clear();
+        self.approx_bytes = 0;
     }
 
     /// Top-K cosine similarity search using a bounded min-heap and LLVM-auto-vectorizable dot product.
@@ -183,40 +219,55 @@ impl VectorStore {
 
 /// Parses a vector from either JSON array (`[0.1, 0.2, 0.3]`) or comma-separated floats (`0.1,0.2,0.3`).
 pub fn parse_vector(raw: &str) -> Result<Vec<f32>, CoreError> {
+    const MAX_RAW_VECTOR_BYTES: usize = 256 * 1024;
+    if raw.len() > MAX_RAW_VECTOR_BYTES {
+        return Err(CoreError::Codec(format!(
+            "vector payload exceeds {} bytes limit",
+            MAX_RAW_VECTOR_BYTES
+        )));
+    }
     let trimmed = raw.trim();
-    if trimmed.starts_with('[') {
+    let vec = if trimmed.starts_with('[') {
         serde_json::from_str::<Vec<f32>>(trimmed)
-            .map_err(|e| CoreError::Codec(format!("invalid JSON vector: {e}")))
+            .map_err(|e| CoreError::Codec(format!("invalid JSON vector: {e}")))?
     } else {
         trimmed
             .split(',')
             .filter(|s| !s.trim().is_empty())
+            .take(MAX_VECTOR_DIM + 1)
             .map(|s| {
                 s.trim()
                     .parse::<f32>()
                     .map_err(|_| CoreError::Codec(format!("invalid float in vector: '{s}'")))
             })
-            .collect()
+            .collect::<Result<Vec<f32>, _>>()?
+    };
+    if vec.len() > MAX_VECTOR_DIM {
+        return Err(CoreError::Codec(format!(
+            "vector dimensions must be between 1 and {MAX_VECTOR_DIM}"
+        )));
     }
+    Ok(vec)
 }
 
 fn normalize(v: &[f32]) -> Result<Box<[f32]>, CoreError> {
-    let mut sum_sq = 0.0f32;
+    let mut sum_sq = 0.0f64;
     for &x in v {
         if !x.is_finite() {
             return Err(CoreError::Codec("vector contains NaN or Inf".to_string()));
         }
-        sum_sq += x * x;
+        let xd = f64::from(x);
+        sum_sq += xd * xd;
     }
     let norm = sum_sq.sqrt();
-    if norm == 0.0 {
+    if !norm.is_finite() || norm == 0.0 {
         return Err(CoreError::Codec(
             "zero-norm vector cannot be normalized for cosine similarity".to_string(),
         ));
     }
     let inv = 1.0 / norm;
     Ok(v.iter()
-        .map(|&x| x * inv)
+        .map(|&x| (f64::from(x) * inv) as f32)
         .collect::<Vec<f32>>()
         .into_boxed_slice())
 }

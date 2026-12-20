@@ -1,6 +1,6 @@
 use crate::security_guard::{IpAuthGuard, HTTP_READ_TIMEOUT_SECS};
 use qorkv_core::engine::QorkvEngine;
-use qorkv_core::security::AuthPrincipal;
+use qorkv_core::security::{AuthPrincipal, Permission};
 use qorkv_proto::{Command, Reply};
 use serde::Deserialize;
 use serde_json::json;
@@ -51,26 +51,37 @@ pub async fn handle_http_connection(
         }
     }
 
-    let (status, content_type, resp_body) =
-        match (method.as_str(), path) {
-            ("GET", "/") | ("GET", "/studio") => (
-                "200 OK",
-                "text/html; charset=utf-8",
-                STUDIO_HTML.to_string(),
+    let (status, content_type, resp_body) = match (method.as_str(), path) {
+        ("GET", "/") | ("GET", "/studio") => (
+            "200 OK",
+            "text/html; charset=utf-8",
+            STUDIO_HTML.to_string(),
+        ),
+        ("GET", "/metrics") => match authenticate_http(&engine, &guard, peer_ip, &headers) {
+            Ok(principal) if !principal.can_run(Permission::Read) => (
+                "403 Forbidden",
+                "text/plain; charset=utf-8",
+                "NOPERM read permission required\n".to_string(),
             ),
-            ("GET", "/metrics") => (
+            Ok(principal) => (
                 "200 OK",
                 "text/plain; version=0.0.4; charset=utf-8",
-                engine.prometheus_metrics(),
+                engine.prometheus_metrics_for_tenant(principal.tenant),
             ),
-            ("GET", "/api/v1/overview") => {
-                match authenticate_http(&engine, &guard, peer_ip, &headers) {
+            Err((code, msg)) => (code, "text/plain; charset=utf-8", format!("{msg}\n")),
+        },
+        ("GET", "/api/v1/overview") => {
+            match authenticate_http(&engine, &guard, peer_ip, &headers) {
                 Ok(principal) => match engine.tenant_overview(principal.tenant) {
-                    Ok(ov) => (
-                        "200 OK",
-                        "application/json",
-                        json!({ "ok": true, "role": principal.role, "username": principal.username, "data": ov }).to_string(),
-                    ),
+                    Ok(mut ov) => {
+                        ov.top_hot_keys.retain(|k| principal.can_access_key(&k.0));
+                        ov.big_keys.retain(|k| principal.can_access_key(&k.0));
+                        (
+                            "200 OK",
+                            "application/json",
+                            json!({ "ok": true, "role": principal.role, "username": principal.username, "data": ov }).to_string(),
+                        )
+                    }
                     Err(e) => (
                         "500 Internal Server Error",
                         "application/json",
@@ -83,90 +94,95 @@ pub async fn handle_http_connection(
                     json!({ "ok": false, "error": msg }).to_string(),
                 ),
             }
-            }
-            ("GET", "/api/v1/keys") => {
-                match authenticate_http(&engine, &guard, peer_ip, &headers) {
-                    Ok(principal) => {
-                        let q = parse_query(query_str);
-                        let prefix = q.get("prefix").map(String::as_str).unwrap_or("");
-                        let limit = q
-                            .get("limit")
-                            .and_then(|s| s.parse::<usize>().ok())
-                            .unwrap_or(50);
-                        match engine.scan_keys(principal.tenant, prefix, limit) {
-                            Ok(keys) => {
-                                let visible: Vec<_> = keys
-                                    .into_iter()
-                                    .filter(|k| principal.can_access_key(&k.key))
-                                    .collect();
-                                (
-                                    "200 OK",
-                                    "application/json",
-                                    json!({ "ok": true, "keys": visible }).to_string(),
-                                )
-                            }
-                            Err(e) => (
-                                "500 Internal Server Error",
-                                "application/json",
-                                json!({ "ok": false, "error": e.to_string() }).to_string(),
-                            ),
-                        }
+        }
+        ("GET", "/api/v1/keys") => match authenticate_http(&engine, &guard, peer_ip, &headers) {
+            Ok(principal) if !principal.can_run(Permission::Read) => (
+                "403 Forbidden",
+                "application/json",
+                json!({ "ok": false, "error": "NOPERM read permission required" }).to_string(),
+            ),
+            Ok(principal) => {
+                let q = parse_query(query_str);
+                let prefix = q.get("prefix").map(String::as_str).unwrap_or("");
+                let limit = q
+                    .get("limit")
+                    .and_then(|s| s.parse::<usize>().ok())
+                    .unwrap_or(50);
+                match engine.scan_keys(principal.tenant, prefix, limit) {
+                    Ok(keys) => {
+                        let visible: Vec<_> = keys
+                            .into_iter()
+                            .filter(|k| principal.can_access_key(&k.key))
+                            .collect();
+                        (
+                            "200 OK",
+                            "application/json",
+                            json!({ "ok": true, "keys": visible }).to_string(),
+                        )
                     }
-                    Err((code, msg)) => (
-                        code,
+                    Err(e) => (
+                        "500 Internal Server Error",
                         "application/json",
-                        json!({ "ok": false, "error": msg }).to_string(),
+                        json!({ "ok": false, "error": e.to_string() }).to_string(),
                     ),
                 }
             }
-            ("GET", "/api/v1/key") => match authenticate_http(&engine, &guard, peer_ip, &headers) {
-                Ok(principal) => {
-                    let q = parse_query(query_str);
-                    let key = q.get("k").cloned().unwrap_or_default();
-                    if !principal.can_access_key(&key) {
-                        (
-                            "403 Forbidden",
-                            "application/json",
-                            json!({ "ok": false, "error": "NOPERM key prefix restricted" })
-                                .to_string(),
-                        )
-                    } else {
-                        let resp = inspect_key_json(&engine, principal.tenant, &key);
-                        ("200 OK", "application/json", resp.to_string())
-                    }
+            Err((code, msg)) => (
+                code,
+                "application/json",
+                json!({ "ok": false, "error": msg }).to_string(),
+            ),
+        },
+        ("GET", "/api/v1/key") => match authenticate_http(&engine, &guard, peer_ip, &headers) {
+            Ok(principal) if !principal.can_run(Permission::Read) => (
+                "403 Forbidden",
+                "application/json",
+                json!({ "ok": false, "error": "NOPERM read permission required" }).to_string(),
+            ),
+            Ok(principal) => {
+                let q = parse_query(query_str);
+                let key = q.get("k").cloned().unwrap_or_default();
+                if !principal.can_access_key(&key) {
+                    (
+                        "403 Forbidden",
+                        "application/json",
+                        json!({ "ok": false, "error": "NOPERM key prefix restricted" }).to_string(),
+                    )
+                } else {
+                    let resp = inspect_key_json(&engine, principal.tenant, &key);
+                    ("200 OK", "application/json", resp.to_string())
                 }
-                Err((code, msg)) => (
-                    code,
+            }
+            Err((code, msg)) => (
+                code,
+                "application/json",
+                json!({ "ok": false, "error": msg }).to_string(),
+            ),
+        },
+        ("POST", "/api/v1/cli") => match authenticate_http(&engine, &guard, peer_ip, &headers) {
+            Ok(principal) => match serde_json::from_str::<CliRequest>(body) {
+                Ok(req) => {
+                    let result = run_studio_cli(&engine, principal, &req.command);
+                    ("200 OK", "application/json", result.to_string())
+                }
+                Err(e) => (
+                    "400 Bad Request",
                     "application/json",
-                    json!({ "ok": false, "error": msg }).to_string(),
+                    json!({ "ok": false, "error": e.to_string() }).to_string(),
                 ),
             },
-            ("POST", "/api/v1/cli") => {
-                match authenticate_http(&engine, &guard, peer_ip, &headers) {
-                    Ok(principal) => match serde_json::from_str::<CliRequest>(body) {
-                        Ok(req) => {
-                            let result = run_studio_cli(&engine, principal, &req.command);
-                            ("200 OK", "application/json", result.to_string())
-                        }
-                        Err(e) => (
-                            "400 Bad Request",
-                            "application/json",
-                            json!({ "ok": false, "error": e.to_string() }).to_string(),
-                        ),
-                    },
-                    Err((code, msg)) => (
-                        code,
-                        "application/json",
-                        json!({ "ok": false, "error": msg }).to_string(),
-                    ),
-                }
-            }
-            _ => (
-                "404 Not Found",
+            Err((code, msg)) => (
+                code,
                 "application/json",
-                json!({ "ok": false, "error": "not found" }).to_string(),
+                json!({ "ok": false, "error": msg }).to_string(),
             ),
-        };
+        },
+        _ => (
+            "404 Not Found",
+            "application/json",
+            json!({ "ok": false, "error": "not found" }).to_string(),
+        ),
+    };
 
     let http_resp = format!(
         "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'\r\nConnection: close\r\n\r\n{}",
@@ -320,25 +336,25 @@ fn parse_query(qs: &str) -> HashMap<String, String> {
 }
 
 fn percent_decode(s: &str) -> String {
-    let mut out = String::with_capacity(s.len());
+    let mut out = Vec::with_capacity(s.len());
     let bytes = s.as_bytes();
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%' && i + 2 < bytes.len() {
             if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
                 if let Ok(val) = u8::from_str_radix(hex, 16) {
-                    out.push(val as char);
+                    out.push(val);
                     i += 3;
                     continue;
                 }
             }
         } else if bytes[i] == b'+' {
-            out.push(' ');
+            out.push(b' ');
             i += 1;
             continue;
         }
-        out.push(bytes[i] as char);
+        out.push(bytes[i]);
         i += 1;
     }
-    out
+    String::from_utf8_lossy(&out).into_owned()
 }

@@ -1,5 +1,6 @@
 use crate::CoreError;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, Read, Write};
 use std::path::PathBuf;
@@ -32,7 +33,7 @@ impl WalOp {
     }
 }
 
-/// Crash-safe append-only Write-Ahead Log framed with [4B len][4B checksum][MessagePack payload].
+/// Crash-safe append-only Write-Ahead Log framed with [4B len][32B SHA-256][MessagePack payload].
 pub struct WriteAheadLog {
     path: PathBuf,
     file: Mutex<File>,
@@ -51,10 +52,10 @@ impl WriteAheadLog {
 
     pub fn append(&self, op: &WalOp) -> Result<(), CoreError> {
         let payload = rmp_serde::to_vec(op).map_err(|e| CoreError::Codec(e.to_string()))?;
-        let checksum = fnv1a_32(&payload);
-        let mut frame = Vec::with_capacity(8 + payload.len());
+        let digest = Sha256::digest(&payload);
+        let mut frame = Vec::with_capacity(36 + payload.len());
         frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
-        frame.extend_from_slice(&checksum.to_be_bytes());
+        frame.extend_from_slice(&digest);
         frame.extend_from_slice(&payload);
 
         let mut guard = self
@@ -75,7 +76,7 @@ impl WriteAheadLog {
 
         let mut reader = BufReader::new(file);
         let mut ops = Vec::new();
-        let mut header = [0u8; 8];
+        let mut header = [0u8; 36];
 
         loop {
             match reader.read_exact(&mut header) {
@@ -85,7 +86,7 @@ impl WriteAheadLog {
             }
 
             let len = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
-            let expected_csum = u32::from_be_bytes([header[4], header[5], header[6], header[7]]);
+            let expected_hash = &header[4..36];
             if len > 32 * 1024 * 1024 {
                 break; // Guard against corrupt length
             }
@@ -94,8 +95,9 @@ impl WriteAheadLog {
             if reader.read_exact(&mut payload).is_err() {
                 break; // Torn tail on crash — ignore incomplete final record
             }
-            if fnv1a_32(&payload) != expected_csum {
-                break; // Corrupted tail record
+            let actual_hash = Sha256::digest(&payload);
+            if actual_hash.as_slice() != expected_hash {
+                break; // Corrupted or tampered WAL record
             }
 
             if let Ok(op) = rmp_serde::from_slice::<WalOp>(&payload) {
@@ -119,15 +121,6 @@ impl WriteAheadLog {
             .open(&self.path)?;
         Ok(())
     }
-}
-
-fn fnv1a_32(data: &[u8]) -> u32 {
-    let mut hash: u32 = 0x811c_9dc5;
-    for &b in data {
-        hash ^= b as u32;
-        hash = hash.wrapping_mul(0x0100_0193);
-    }
-    hash
 }
 
 #[cfg(test)]

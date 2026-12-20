@@ -142,7 +142,7 @@ mod tests {
 
     #[test]
     fn compressible_large_values_use_lz4_and_save_ram() {
-        let payload = br#"{"id":42,"title":"Ornek Sample Record","price":1299.90,"currency":"TRY","stock":50,"desc":"Yuksek kaliteli pamuklu urun aciklamasi tekrar eden metin tekrar eden metin tekrar eden metin tekrar eden metin tekrar eden metin tekrar eden metin tekrar eden metin"}"#.repeat(4);
+        let payload = br#"{"id":42,"title":"Sample Telemetry Record","value":1299.90,"unit":"ms","count":50,"desc":"Repeated structured payload segment for LZ4 compression ratio verification repeated text repeated text repeated text repeated text repeated text repeated text"}"#.repeat(4);
         let v = CompactValue::from_bytes(&payload);
         assert!(v.is_compressed());
         assert!(v.ram_bytes() < payload.len() / 2);

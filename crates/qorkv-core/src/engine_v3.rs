@@ -36,6 +36,7 @@ impl QorkvEngine {
         values: &[Vec<u8>],
         left: bool,
     ) -> Result<usize, CoreError> {
+        self.ensure_writable()?;
         self.auth.check_rate_limit(tenant)?;
         let rt = self.tenant_rt(tenant)?;
         rt.ops_total.fetch_add(1, Ordering::Relaxed);
@@ -95,6 +96,7 @@ impl QorkvEngine {
         key: &str,
         left: bool,
     ) -> Result<Option<Vec<u8>>, CoreError> {
+        self.ensure_writable()?;
         self.auth.check_rate_limit(tenant)?;
         let rt = self.tenant_rt(tenant)?;
         rt.ops_total.fetch_add(1, Ordering::Relaxed);
@@ -197,6 +199,7 @@ impl QorkvEngine {
     // -------------------------------------------------------------------------
 
     pub fn sadd(&self, tenant: TenantId, key: &str, members: &[String]) -> Result<u64, CoreError> {
+        self.ensure_writable()?;
         self.auth.check_rate_limit(tenant)?;
         let rt = self.tenant_rt(tenant)?;
         rt.ops_total.fetch_add(1, Ordering::Relaxed);
@@ -240,6 +243,7 @@ impl QorkvEngine {
     }
 
     pub fn srem(&self, tenant: TenantId, key: &str, members: &[String]) -> Result<u64, CoreError> {
+        self.ensure_writable()?;
         self.auth.check_rate_limit(tenant)?;
         let rt = self.tenant_rt(tenant)?;
         let idx = self.shard_index(tenant, key);
@@ -328,6 +332,7 @@ impl QorkvEngine {
     // -------------------------------------------------------------------------
 
     pub fn pfadd(&self, tenant: TenantId, key: &str, items: &[Vec<u8>]) -> Result<bool, CoreError> {
+        self.ensure_writable()?;
         self.auth.check_rate_limit(tenant)?;
         let rt = self.tenant_rt(tenant)?;
         rt.ops_total.fetch_add(1, Ordering::Relaxed);

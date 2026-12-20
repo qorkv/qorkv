@@ -142,7 +142,11 @@ class QorkvClient:
         assert self._sock is not None
         payload = b"".join(self._encode(cmd) for cmd in commands)
         self._sock.sendall(payload)
-        return [self._read_reply() for _ in commands]
+        try:
+            return [self._read_reply() for _ in commands]
+        except Exception:
+            self.close()
+            raise
 
     def command(self, args: Sequence[str | bytes]) -> Any:
         self.connect()
@@ -180,7 +184,7 @@ class QorkvClient:
             parts.append(b"\r\n")
         return b"".join(parts)
 
-    def _read_reply(self) -> Any:
+    def _read_reply(self, allow_inline_error: bool = False) -> Any:
         line = self._rfile.readline()
         if not line:
             self.close()
@@ -190,7 +194,10 @@ class QorkvClient:
         if prefix == b"+":
             return body.decode("utf-8")
         if prefix == b"-":
-            raise QorkvError(body.decode("utf-8", errors="replace"))
+            err = QorkvError(body.decode("utf-8", errors="replace"))
+            if allow_inline_error:
+                return err
+            raise err
         if prefix == b":":
             return int(body)
         if prefix == b"$":
@@ -207,5 +214,5 @@ class QorkvClient:
             count = int(body)
             if count < 0:
                 return None
-            return [self._read_reply() for _ in range(count)]
+            return [self._read_reply(allow_inline_error=True) for _ in range(count)]
         raise QorkvError(f"Unknown RESP prefix: {prefix!r}")

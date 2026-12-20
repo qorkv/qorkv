@@ -4,6 +4,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 
 const MAX_QUERY_LIMIT: usize = 1000;
+const MAX_DOCSTORE_BYTES: usize = 32 * 1024 * 1024;
 
 /// Ordered numeric key wrapper (f64 scaled to fixed i64 micro-units for total Ord without NaN).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -91,6 +92,7 @@ impl FieldIndex {
 #[derive(Default)]
 struct Collection {
     docs: HashMap<Box<str>, Value>,
+    doc_sizes: HashMap<Box<str>, usize>,
     indexes: HashMap<String, FieldIndex>,
 }
 
@@ -98,6 +100,7 @@ struct Collection {
 #[derive(Default)]
 pub struct DocStore {
     collections: HashMap<String, Collection>,
+    approx_bytes: usize,
 }
 
 impl DocStore {
@@ -115,6 +118,21 @@ impl DocStore {
             ));
         }
 
+        let new_cost = id.len() + json_bytes.len().saturating_mul(2) + 64;
+        let old_cost = self
+            .collections
+            .get(collection)
+            .and_then(|c| c.doc_sizes.get(id))
+            .copied()
+            .unwrap_or(0);
+        let projected = self
+            .approx_bytes
+            .saturating_sub(old_cost)
+            .saturating_add(new_cost);
+        if projected > MAX_DOCSTORE_BYTES {
+            return Err(CoreError::QuotaExceeded);
+        }
+
         let col = self.collections.entry(collection.to_string()).or_default();
         let is_new = if let Some(old) = col.docs.insert(Box::from(id), doc.clone()) {
             for (field, idx) in &mut col.indexes {
@@ -126,6 +144,8 @@ impl DocStore {
         } else {
             true
         };
+        col.doc_sizes.insert(Box::from(id), new_cost);
+        self.approx_bytes = projected;
 
         for (field, idx) in &mut col.indexes {
             if let Some(new_val) = doc.get(field) {
@@ -140,6 +160,9 @@ impl DocStore {
             return false;
         };
         if let Some(old) = col.docs.remove(id) {
+            if let Some(sz) = col.doc_sizes.remove(id) {
+                self.approx_bytes = self.approx_bytes.saturating_sub(sz);
+            }
             for (field, idx) in &mut col.indexes {
                 if let Some(old_val) = old.get(field) {
                     idx.remove(id, old_val);
@@ -167,6 +190,7 @@ impl DocStore {
 
     pub fn clear(&mut self) {
         self.collections.clear();
+        self.approx_bytes = 0;
     }
 
     /// Executes a safe, read-only SQL `SELECT` query against a single tenant collection.
@@ -339,11 +363,11 @@ fn eval_pred(doc: &Value, pred: &Predicate) -> bool {
     match (&pred.op, &pred.lit) {
         (Op::Eq, Lit::Str(s)) => val
             .as_str()
-            .map(|v| v.eq_ignore_ascii_case(s))
+            .map(|v| v.to_lowercase() == s.to_lowercase())
             .unwrap_or(false),
         (Op::Ne, Lit::Str(s)) => val
             .as_str()
-            .map(|v| !v.eq_ignore_ascii_case(s))
+            .map(|v| v.to_lowercase() != s.to_lowercase())
             .unwrap_or(true),
         (Op::Eq, Lit::Bool(b)) => val.as_bool() == Some(*b),
         (Op::Ne, Lit::Bool(b)) => val.as_bool() != Some(*b),

@@ -121,14 +121,27 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
     });
 
-    tokio::select! {
-        _ = qorkv_server::serve_resp_listener_with_tls(Arc::clone(&engine), resp_listener, tls_acceptor.clone()) => {}
-        _ = qorkv_server::serve_binary_listener_with_tls(Arc::clone(&engine), bin_listener, tls_acceptor) => {}
-        _ = qorkv_server::serve_metrics_listener(Arc::clone(&engine), metrics_listener) => {}
-        _ = tokio::signal::ctrl_c() => {
-            println!("Shutting down QorKV cleanly...");
-        }
-    }
+    let shared_guard = Arc::new(qorkv_server::security_guard::IpAuthGuard::default());
+    tokio::spawn(qorkv_server::serve_resp_listener_with_tls_and_guard(
+        Arc::clone(&engine),
+        resp_listener,
+        tls_acceptor.clone(),
+        Arc::clone(&shared_guard),
+    ));
+    tokio::spawn(qorkv_server::serve_binary_listener_with_tls_and_guard(
+        Arc::clone(&engine),
+        bin_listener,
+        tls_acceptor,
+        Arc::clone(&shared_guard),
+    ));
+    tokio::spawn(qorkv_server::serve_metrics_listener_with_guard(
+        Arc::clone(&engine),
+        metrics_listener,
+        shared_guard,
+    ));
+
+    let _ = tokio::signal::ctrl_c().await;
+    println!("Shutting down QorKV cleanly...");
 
     Ok(())
 }

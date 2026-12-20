@@ -149,6 +149,7 @@ func (c *Client) Pipeline(commands [][]string) ([]any, error) {
 	for range commands {
 		r, err := c.readReply()
 		if err != nil {
+			_ = c.Close()
 			return results, err
 		}
 		results = append(results, r)
@@ -177,6 +178,10 @@ func writeResp(buf *bytes.Buffer, args []string) {
 }
 
 func (c *Client) readReply() (any, error) {
+	return c.readReplyMode(false)
+}
+
+func (c *Client) readReplyMode(allowInlineError bool) (any, error) {
 	line, err := c.r.ReadString('\n')
 	if err != nil {
 		return nil, err
@@ -189,6 +194,9 @@ func (c *Client) readReply() (any, error) {
 	case '+':
 		return line[1:], nil
 	case '-':
+		if allowInlineError {
+			return errors.New(line[1:]), nil
+		}
 		return nil, errors.New(line[1:])
 	case ':':
 		return strconv.ParseInt(line[1:], 10, 64)
@@ -215,7 +223,7 @@ func (c *Client) readReply() (any, error) {
 		}
 		out := make([]any, 0, count)
 		for i := 0; i < count; i++ {
-			item, err := c.readReply()
+			item, err := c.readReplyMode(true)
 			if err != nil {
 				return nil, err
 			}

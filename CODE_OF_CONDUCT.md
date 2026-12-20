@@ -15,6 +15,6 @@ Examples of unacceptable behavior include:
 - Submitting unverified or malicious code bypassing `#![forbid(unsafe_code)]` or Zero-Trust invariants
 
 ## Enforcement
-Maintainers (`@snowsoft`) are responsible for clarifying and enforcing standards of acceptable behavior and will take fair corrective action in response to violations.
+Maintainers (`@qorkv`) are responsible for clarifying and enforcing standards of acceptable behavior and will take fair corrective action in response to violations.
 
 *Adapted from the Contributor Covenant, version 2.1.*

@@ -23,12 +23,27 @@ use tokio::sync::Semaphore;
 use tokio::time::timeout;
 use tokio_rustls::TlsAcceptor;
 
+const MAX_REPLY_BYTES: usize = 16 * 1024 * 1024;
+const MAX_MULTI_QUEUE_BYTES: usize = 8 * 1024 * 1024;
+const PIPELINE_FLUSH_THRESHOLD: usize = 1024 * 1024;
+
 pub async fn serve_metrics_listener(engine: Arc<QorkvEngine>, listener: TcpListener) {
-    let guard = Arc::new(IpAuthGuard::default());
+    serve_metrics_listener_with_guard(engine, listener, Arc::new(IpAuthGuard::default())).await;
+}
+
+pub async fn serve_metrics_listener_with_guard(
+    engine: Arc<QorkvEngine>,
+    listener: TcpListener,
+    guard: Arc<IpAuthGuard>,
+) {
     let sem = Arc::new(Semaphore::new(DEFAULT_MAX_CONNECTIONS));
     loop {
-        let Ok((stream, addr)) = listener.accept().await else {
-            break;
+        let (stream, addr) = match listener.accept().await {
+            Ok(pair) => pair,
+            Err(_) => {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                continue;
+            }
         };
         let _ = stream.set_nodelay(true);
         let Ok(permit) = Arc::clone(&sem).try_acquire_owned() else {
@@ -45,7 +60,13 @@ pub async fn serve_metrics_listener(engine: Arc<QorkvEngine>, listener: TcpListe
 }
 
 pub async fn serve_resp_listener(engine: Arc<QorkvEngine>, listener: TcpListener) {
-    serve_resp_listener_with_tls(engine, listener, None).await;
+    serve_resp_listener_with_tls_and_guard(
+        engine,
+        listener,
+        None,
+        Arc::new(IpAuthGuard::default()),
+    )
+    .await;
 }
 
 pub async fn serve_resp_listener_with_tls(
@@ -53,12 +74,25 @@ pub async fn serve_resp_listener_with_tls(
     listener: TcpListener,
     tls: Option<TlsAcceptor>,
 ) {
-    let guard = Arc::new(IpAuthGuard::default());
+    serve_resp_listener_with_tls_and_guard(engine, listener, tls, Arc::new(IpAuthGuard::default()))
+        .await;
+}
+
+pub async fn serve_resp_listener_with_tls_and_guard(
+    engine: Arc<QorkvEngine>,
+    listener: TcpListener,
+    tls: Option<TlsAcceptor>,
+    guard: Arc<IpAuthGuard>,
+) {
     let sem = Arc::new(Semaphore::new(DEFAULT_MAX_CONNECTIONS));
     let broker = Arc::new(PubSubBroker::new());
     loop {
-        let Ok((stream, addr)) = listener.accept().await else {
-            break;
+        let (stream, addr) = match listener.accept().await {
+            Ok(pair) => pair,
+            Err(_) => {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                continue;
+            }
         };
         let _ = stream.set_nodelay(true);
         let Ok(permit) = Arc::clone(&sem).try_acquire_owned() else {
@@ -85,7 +119,13 @@ pub async fn serve_resp_listener_with_tls(
 }
 
 pub async fn serve_binary_listener(engine: Arc<QorkvEngine>, listener: TcpListener) {
-    serve_binary_listener_with_tls(engine, listener, None).await;
+    serve_binary_listener_with_tls_and_guard(
+        engine,
+        listener,
+        None,
+        Arc::new(IpAuthGuard::default()),
+    )
+    .await;
 }
 
 pub async fn serve_binary_listener_with_tls(
@@ -93,11 +133,29 @@ pub async fn serve_binary_listener_with_tls(
     listener: TcpListener,
     tls: Option<TlsAcceptor>,
 ) {
-    let guard = Arc::new(IpAuthGuard::default());
+    serve_binary_listener_with_tls_and_guard(
+        engine,
+        listener,
+        tls,
+        Arc::new(IpAuthGuard::default()),
+    )
+    .await;
+}
+
+pub async fn serve_binary_listener_with_tls_and_guard(
+    engine: Arc<QorkvEngine>,
+    listener: TcpListener,
+    tls: Option<TlsAcceptor>,
+    guard: Arc<IpAuthGuard>,
+) {
     let sem = Arc::new(Semaphore::new(DEFAULT_MAX_CONNECTIONS));
     loop {
-        let Ok((stream, addr)) = listener.accept().await else {
-            break;
+        let (stream, addr) = match listener.accept().await {
+            Ok(pair) => pair,
+            Err(_) => {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                continue;
+            }
         };
         let _ = stream.set_nodelay(true);
         let Ok(permit) = Arc::clone(&sem).try_acquire_owned() else {
@@ -135,7 +193,7 @@ where
     let mut buf = BytesMut::with_capacity(8192);
     let mut write_buf = BytesMut::with_capacity(8192);
     let mut authed: Option<AuthPrincipal> = None;
-    let mut tx_queue: Option<Vec<Command>> = None;
+    let mut tx_queue: Option<(Vec<Command>, usize)> = None;
 
     loop {
         let n = match timeout(
@@ -224,7 +282,7 @@ where
                             if authed.is_none() {
                                 Reply::Error("NOAUTH Authentication required".to_string())
                             } else {
-                                tx_queue = Some(Vec::new());
+                                tx_queue = Some((Vec::new(), 0));
                                 Reply::Simple("OK".to_string())
                             }
                         }
@@ -234,31 +292,43 @@ where
                         }
                         Command::Exec => match tx_queue.take() {
                             None => Reply::Error("ERR EXEC without MULTI".to_string()),
-                            Some(queued) => {
-                                let results = queued
-                                    .into_iter()
-                                    .map(|c| {
-                                        execute_command_with_broker(
-                                            &engine,
-                                            Some(&broker),
-                                            &mut authed,
-                                            c,
-                                        )
-                                    })
-                                    .collect();
+                            Some((queued, _)) => {
+                                let mut results = Vec::with_capacity(queued.len());
+                                let mut total_bytes = 0usize;
+                                for c in queued {
+                                    let r = execute_command_with_broker(
+                                        &engine,
+                                        Some(&broker),
+                                        &mut authed,
+                                        c,
+                                    );
+                                    let r_bytes = approx_reply_bytes(&r);
+                                    if total_bytes.saturating_add(r_bytes) > MAX_REPLY_BYTES {
+                                        results.push(Reply::Error(
+                                            "ERR EXEC reply exceeds 16 MiB safety limit"
+                                                .to_string(),
+                                        ));
+                                    } else {
+                                        total_bytes = total_bytes.saturating_add(r_bytes);
+                                        results.push(r);
+                                    }
+                                }
                                 Reply::Array(results)
                             }
                         },
                         other if tx_queue.is_some() => {
                             if matches!(other, Command::Auth { .. }) {
                                 Reply::Error("ERR AUTH is not allowed inside MULTI".to_string())
-                            } else if let Some(q) = tx_queue.as_mut() {
-                                if q.len() >= 1024 {
+                            } else if let Some((q, bytes)) = tx_queue.as_mut() {
+                                let cmd_bytes = approx_cmd_bytes(&other);
+                                if q.len() >= 1024
+                                    || bytes.saturating_add(cmd_bytes) > MAX_MULTI_QUEUE_BYTES
+                                {
                                     Reply::Error(
-                                        "ERR MULTI transaction queue limit exceeded (max 1024)"
-                                            .to_string(),
+                                        "ERR MULTI transaction queue limit exceeded".to_string(),
                                     )
                                 } else {
+                                    *bytes = bytes.saturating_add(cmd_bytes);
                                     q.push(other);
                                     Reply::Simple("QUEUED".to_string())
                                 }
@@ -268,12 +338,6 @@ where
                         }
                         Command::Auth { tenant, token } => {
                             if guard.is_locked(peer_ip) {
-                                engine.audit_record(
-                                    0,
-                                    tenant.as_deref().unwrap_or("unknown"),
-                                    "AUTH",
-                                    "LOCKED",
-                                );
                                 Reply::Error(
                                     "LOCKED too many failed authentication attempts".to_string(),
                                 )
@@ -310,8 +374,12 @@ where
                             execute_command_with_broker(&engine, Some(&broker), &mut authed, other)
                         }
                     };
-                    // Accumulate pipelined replies into reusable write_buf (zero intermediate Vec)
+                    // Accumulate pipelined replies into reusable write_buf; flush early if > 1 MiB
                     resp::encode_reply_bytes(&reply, &mut write_buf);
+                    if write_buf.len() >= PIPELINE_FLUSH_THRESHOLD {
+                        stream.write_all(&write_buf).await?;
+                        write_buf.clear();
+                    }
                 }
                 Ok(None) => break,
                 Err(e) => {
@@ -326,6 +394,12 @@ where
         if !write_buf.is_empty() {
             stream.write_all(&write_buf).await?;
             write_buf.clear();
+            if write_buf.capacity() > 64 * 1024 {
+                write_buf = BytesMut::with_capacity(8192);
+            }
+        }
+        if buf.is_empty() && buf.capacity() > 64 * 1024 {
+            buf = BytesMut::with_capacity(8192);
         }
         if close_after_flush {
             return Ok(());
@@ -366,23 +440,26 @@ where
         loop {
             match binary::try_decode_request(&mut buf, DEFAULT_MAX_FRAME_BYTES) {
                 Ok(Some(req)) => {
-                    let resp = if guard.is_locked(peer_ip) && authed.is_none() {
-                        BinaryResponse {
-                            ok: false,
-                            value: None,
-                            int_value: None,
-                            error: Some(
-                                "LOCKED too many failed authentication attempts".to_string(),
-                            ),
+                    let resp = {
+                        let is_auth_attempt = req.op.eq_ignore_ascii_case("AUTH")
+                            || req.token.is_some()
+                            || authed.is_none();
+                        if is_auth_attempt && guard.is_locked(peer_ip) {
+                            BinaryResponse {
+                                ok: false,
+                                value: None,
+                                int_value: None,
+                                error: Some(
+                                    "LOCKED too many failed authentication attempts".to_string(),
+                                ),
+                            }
+                        } else {
+                            let (r, auth_failed) = execute_binary(&engine, &mut authed, req);
+                            if auth_failed {
+                                guard.record_failure(peer_ip);
+                            }
+                            r
                         }
-                    } else {
-                        let r = execute_binary(&engine, &mut authed, req);
-                        if !r.ok && authed.is_none() {
-                            guard.record_failure(peer_ip);
-                        } else if authed.is_some() {
-                            guard.record_success(peer_ip);
-                        }
-                        r
                     };
                     if let Ok(encoded) = binary::encode_response(&resp) {
                         write_buf.extend_from_slice(&encoded);
@@ -551,18 +628,33 @@ fn execute_command_with_broker(
                     }
                 }
                 Command::MGet { keys } => {
+                    if keys.len() > 1000 {
+                        return Reply::Error(
+                            "ERR MGET supports at most 1000 keys per call".to_string(),
+                        );
+                    }
                     let key_refs: Vec<&str> = keys.iter().map(String::as_str).collect();
                     if let Some(err) = check_rbac(principal, Permission::Read, &key_refs) {
                         return err;
                     }
-                    match engine.mget(tid, &keys) {
-                        Ok(vals) => Reply::Array(
-                            vals.into_iter()
-                                .map(|o| o.map(Reply::Bulk).unwrap_or(Reply::Nil))
-                                .collect(),
-                        ),
-                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    let mut total = 0usize;
+                    let mut out = Vec::with_capacity(keys.len());
+                    for k in &keys {
+                        match engine.get(tid, k) {
+                            Ok(Some(v)) => {
+                                total = total.saturating_add(v.len());
+                                if total > MAX_REPLY_BYTES {
+                                    return Reply::Error(
+                                        "ERR MGET reply exceeds 16 MiB safety limit".to_string(),
+                                    );
+                                }
+                                out.push(Reply::Bulk(v));
+                            }
+                            Ok(None) => out.push(Reply::Nil),
+                            Err(e) => return Reply::Error(format!("ERR {e}")),
+                        }
                     }
+                    Reply::Array(out)
                 }
                 Command::HGet { key, field } => {
                     if let Some(err) = check_rbac(principal, Permission::Read, &[&key]) {
@@ -755,14 +847,21 @@ fn execute_command_with_broker(
                         engine.audit_record(tid.0, &principal.username, "QOR.REPL.PULL", "NOPERM");
                         return err;
                     }
-                    let (new_offset, events) = engine.repl_pull_for_tenant(tid, offset, limit);
+                    let (mut new_offset, events) = engine.repl_pull_for_tenant(tid, offset, limit);
                     let mut out = Vec::with_capacity(events.len() + 1);
                     out.push(Reply::Integer(new_offset as i64));
+                    let mut total_bytes = 0usize;
                     for ev in events {
                         if let Ok(encoded) = rmp_serde::to_vec(&ev) {
+                            if total_bytes.saturating_add(encoded.len()) > 8 * 1024 * 1024 {
+                                break;
+                            }
+                            total_bytes = total_bytes.saturating_add(encoded.len());
+                            new_offset = ev.seq;
                             out.push(Reply::Bulk(encoded));
                         }
                     }
+                    out[0] = Reply::Integer(new_offset as i64);
                     Reply::Array(out)
                 }
                 Command::QorReplInfo => {
@@ -781,7 +880,7 @@ fn execute_command_with_broker(
                             "READONLY You can't write against a read only replica.".to_string(),
                         );
                     }
-                    if let Some(err) = check_rbac(principal, Permission::Write, &[]) {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&collection]) {
                         return err;
                     }
                     match engine.doc_put(tid, &collection, &id, &json) {
@@ -795,7 +894,7 @@ fn execute_command_with_broker(
                             "READONLY You can't write against a read only replica.".to_string(),
                         );
                     }
-                    if let Some(err) = check_rbac(principal, Permission::Write, &[]) {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&collection]) {
                         return err;
                     }
                     match engine.doc_del(tid, &collection, &id) {
@@ -809,7 +908,7 @@ fn execute_command_with_broker(
                             "READONLY You can't write against a read only replica.".to_string(),
                         );
                     }
-                    if let Some(err) = check_rbac(principal, Permission::Write, &[]) {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&collection]) {
                         return err;
                     }
                     match engine.index_create(tid, &collection, &field) {
@@ -820,6 +919,15 @@ fn execute_command_with_broker(
                 Command::QorQuery { sql } => {
                     if let Some(err) = check_rbac(principal, Permission::Read, &[]) {
                         return err;
+                    }
+                    if !principal.allowed_prefixes.is_empty() {
+                        let target_col = extract_sql_from_collection(&sql).unwrap_or("");
+                        if target_col.is_empty() || !principal.can_access_key(target_col) {
+                            return Reply::Error(format!(
+                                "NOPERM user '{}' is not permitted to query collection '{}'",
+                                principal.username, target_col
+                            ));
+                        }
                     }
                     match engine.doc_query(tid, &sql) {
                         Ok(json_bytes) => Reply::Bulk(json_bytes),
@@ -854,7 +962,7 @@ fn execute_command_with_broker(
                             "READONLY You can't write against a read only replica.".to_string(),
                         );
                     }
-                    if let Some(err) = check_rbac(principal, Permission::Write, &[]) {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&index]) {
                         return err;
                     }
                     match engine.vec_set(tid, &index, &id, &vector, meta.as_deref()) {
@@ -868,7 +976,7 @@ fn execute_command_with_broker(
                             "READONLY You can't write against a read only replica.".to_string(),
                         );
                     }
-                    if let Some(err) = check_rbac(principal, Permission::Write, &[]) {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&index]) {
                         return err;
                     }
                     match engine.vec_del(tid, &index, &id) {
@@ -881,7 +989,7 @@ fn execute_command_with_broker(
                     vector,
                     top_k,
                 } => {
-                    if let Some(err) = check_rbac(principal, Permission::Read, &[]) {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&index]) {
                         return err;
                     }
                     match engine.vec_search(tid, &index, &vector, top_k) {
@@ -890,7 +998,7 @@ fn execute_command_with_broker(
                     }
                 }
                 Command::VecInfo { index } => {
-                    if let Some(err) = check_rbac(principal, Permission::Read, &[]) {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&index]) {
                         return err;
                     }
                     match engine.vec_info(tid, &index) {
@@ -1095,7 +1203,7 @@ fn execute_command_with_broker(
                     }
                 }
                 Command::Publish { channel, payload } => {
-                    if let Some(err) = check_rbac(principal, Permission::Write, &[]) {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&channel]) {
                         return err;
                     }
                     let receivers = broker
@@ -1143,11 +1251,57 @@ fn execute_command_with_broker(
     }
 }
 
+fn approx_reply_bytes(r: &Reply) -> usize {
+    match r {
+        Reply::Simple(s) | Reply::Error(s) => s.len() + 4,
+        Reply::Integer(_) | Reply::Nil => 16,
+        Reply::Bulk(b) => b.len() + 16,
+        Reply::Array(items) => items.iter().map(approx_reply_bytes).sum::<usize>() + 16,
+    }
+}
+
+fn approx_cmd_bytes(c: &Command) -> usize {
+    match c {
+        Command::Set { key, value, .. } => key.len() + value.len() + 64,
+        Command::HSet { key, field, value } => key.len() + field.len() + value.len() + 64,
+        Command::LPush { key, values } | Command::RPush { key, values } => {
+            key.len() + values.iter().map(|v| v.len() + 24).sum::<usize>() + 64
+        }
+        Command::SAdd { key, members } | Command::SRem { key, members } => {
+            key.len() + members.iter().map(|m| m.len() + 24).sum::<usize>() + 64
+        }
+        Command::PfAdd { key, items } => {
+            key.len() + items.iter().map(|i| i.len() + 24).sum::<usize>() + 64
+        }
+        Command::MGet { keys } | Command::Del { keys } => {
+            keys.iter().map(|k| k.len() + 24).sum::<usize>() + 64
+        }
+        Command::ZAdd { key, member, .. } => key.len() + member.len() + 64,
+        Command::QorIdempotent { key, value, .. } => key.len() + value.len() + 64,
+        Command::QorQuery { sql } => sql.len() + 64,
+        Command::QorDocPut {
+            collection,
+            id,
+            json,
+        } => collection.len() + id.len() + json.len() + 64,
+        Command::VecSet {
+            index,
+            id,
+            vector,
+            meta,
+        } => index.len() + id.len() + vector.len() + meta.as_ref().map(Vec::len).unwrap_or(0) + 64,
+        Command::VecSearch { index, vector, .. } => index.len() + vector.len() + 64,
+        Command::Publish { channel, payload } => channel.len() + payload.len() + 64,
+        _ => 128,
+    }
+}
+
+/// Returns `(response, auth_failed)` so caller always updates `IpAuthGuard` accurately.
 fn execute_binary(
     engine: &QorkvEngine,
     authed: &mut Option<AuthPrincipal>,
     req: BinaryRequest,
-) -> BinaryResponse {
+) -> (BinaryResponse, bool) {
     let op = req.op.to_uppercase();
     if op == "AUTH" {
         let token = req.token.unwrap_or_default();
@@ -1157,119 +1311,154 @@ fn execute_binary(
         {
             Ok(principal) => {
                 let tid = principal.tenant.0 as i64;
+                engine.audit_record(principal.tenant.0, &principal.username, "BIN.AUTH", "OK");
                 *authed = Some(principal);
-                BinaryResponse {
-                    ok: true,
-                    value: None,
-                    int_value: Some(tid),
-                    error: None,
-                }
+                (
+                    BinaryResponse {
+                        ok: true,
+                        value: None,
+                        int_value: Some(tid),
+                        error: None,
+                    },
+                    false,
+                )
             }
-            Err(e) => BinaryResponse {
-                ok: false,
-                value: None,
-                int_value: None,
-                error: Some(e.to_string()),
-            },
+            Err(e) => {
+                *authed = None;
+                engine.audit_record(
+                    0,
+                    req.tenant.as_deref().unwrap_or("unknown"),
+                    "BIN.AUTH",
+                    "WRONGPASS",
+                );
+                (
+                    BinaryResponse {
+                        ok: false,
+                        value: None,
+                        int_value: None,
+                        error: Some(e.to_string()),
+                    },
+                    true,
+                )
+            }
         };
     }
 
-    if authed.is_none() {
-        if let Some(tok) = req.token.as_deref() {
-            if let Ok(principal) = engine
-                .auth()
-                .authenticate_principal(req.tenant.as_deref(), tok)
-            {
+    // Always honor explicit per-request credentials (prevents confused-deputy tenant mismatch)
+    if let Some(tok) = req.token.as_deref() {
+        match engine
+            .auth()
+            .authenticate_principal(req.tenant.as_deref(), tok)
+        {
+            Ok(principal) => {
                 *authed = Some(principal);
+            }
+            Err(e) => {
+                *authed = None;
+                return (
+                    BinaryResponse {
+                        ok: false,
+                        value: None,
+                        int_value: None,
+                        error: Some(e.to_string()),
+                    },
+                    true,
+                );
             }
         }
     }
 
     let Some(principal) = authed.as_ref() else {
-        return BinaryResponse {
-            ok: false,
-            value: None,
-            int_value: None,
-            error: Some("NOAUTH Authentication required".to_string()),
-        };
+        return (
+            BinaryResponse {
+                ok: false,
+                value: None,
+                int_value: None,
+                error: Some("NOAUTH Authentication required".to_string()),
+            },
+            true,
+        );
     };
     let tid = principal.tenant;
 
-    match op.as_str() {
+    let resp = match op.as_str() {
         "SET" => {
             let key = req.key.unwrap_or_default();
             if !principal.can_run(Permission::Write) || !principal.can_access_key(&key) {
-                return BinaryResponse {
+                BinaryResponse {
                     ok: false,
                     value: None,
                     int_value: None,
                     error: Some("NOPERM".to_string()),
-                };
-            }
-            let val = req.value.unwrap_or_default();
-            match engine.set(tid, &key, &val, req.ttl_ms, req.nx) {
-                Ok(written) => BinaryResponse {
-                    ok: written,
-                    value: None,
-                    int_value: None,
-                    error: None,
-                },
-                Err(e) => BinaryResponse {
-                    ok: false,
-                    value: None,
-                    int_value: None,
-                    error: Some(e.to_string()),
-                },
+                }
+            } else {
+                let val = req.value.unwrap_or_default();
+                match engine.set(tid, &key, &val, req.ttl_ms, req.nx) {
+                    Ok(written) => BinaryResponse {
+                        ok: written,
+                        value: None,
+                        int_value: None,
+                        error: None,
+                    },
+                    Err(e) => BinaryResponse {
+                        ok: false,
+                        value: None,
+                        int_value: None,
+                        error: Some(e.to_string()),
+                    },
+                }
             }
         }
         "GET" => {
             let key = req.key.unwrap_or_default();
             if !principal.can_run(Permission::Read) || !principal.can_access_key(&key) {
-                return BinaryResponse {
+                BinaryResponse {
                     ok: false,
                     value: None,
                     int_value: None,
                     error: Some("NOPERM".to_string()),
-                };
-            }
-            match engine.get(tid, &key) {
-                Ok(v) => BinaryResponse {
-                    ok: true,
-                    value: v,
-                    int_value: None,
-                    error: None,
-                },
-                Err(e) => BinaryResponse {
-                    ok: false,
-                    value: None,
-                    int_value: None,
-                    error: Some(e.to_string()),
-                },
+                }
+            } else {
+                match engine.get(tid, &key) {
+                    Ok(v) => BinaryResponse {
+                        ok: true,
+                        value: v,
+                        int_value: None,
+                        error: None,
+                    },
+                    Err(e) => BinaryResponse {
+                        ok: false,
+                        value: None,
+                        int_value: None,
+                        error: Some(e.to_string()),
+                    },
+                }
             }
         }
         "INCR" => {
             let key = req.key.unwrap_or_default();
             if !principal.can_run(Permission::Write) || !principal.can_access_key(&key) {
-                return BinaryResponse {
+                BinaryResponse {
                     ok: false,
                     value: None,
                     int_value: None,
                     error: Some("NOPERM".to_string()),
-                };
-            }
-            match engine.incr(tid, &key, req.delta.unwrap_or(1)) {
-                Ok(n) => BinaryResponse {
-                    ok: true,
-                    value: None,
-                    int_value: Some(n),
-                    error: None,
-                },
-                Err(e) => BinaryResponse {
-                    ok: false,
-                    value: None,
-                    int_value: None,
-                    error: Some(e.to_string()),
-                },
+                }
+            } else {
+                match engine.incr(tid, &key, req.delta.unwrap_or(1)) {
+                    Ok(n) => BinaryResponse {
+                        ok: true,
+                        value: None,
+                        int_value: Some(n),
+                        error: None,
+                    },
+                    Err(e) => BinaryResponse {
+                        ok: false,
+                        value: None,
+                        int_value: None,
+                        error: Some(e.to_string()),
+                    },
+                }
             }
         }
         _ => BinaryResponse {
@@ -1278,5 +1467,18 @@ fn execute_binary(
             int_value: None,
             error: Some(format!("unsupported binary op: {op}")),
         },
+    };
+    (resp, false)
+}
+
+fn extract_sql_from_collection(sql: &str) -> Option<&str> {
+    let mut iter = sql.split_whitespace();
+    while let Some(tok) = iter.next() {
+        if tok.eq_ignore_ascii_case("FROM") {
+            return iter
+                .next()
+                .map(|c| c.trim_matches(|ch| ch == ';' || ch == '"' || ch == '`'));
+        }
     }
+    None
 }

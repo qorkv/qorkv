@@ -296,8 +296,14 @@ final class QorkvClient
 
         $results = [];
         $count = count($commands);
-        for ($i = 0; $i < $count; $i++) {
-            $results[] = $this->readReply();
+        try {
+            for ($i = 0; $i < $count; $i++) {
+                $results[] = $this->readReply();
+            }
+        } catch (\Throwable $e) {
+            // Close socket so unread pipeline replies never desynchronize subsequent requests
+            $this->close();
+            throw $e;
         }
         return $results;
     }
@@ -380,7 +386,7 @@ final class QorkvClient
         return $buf;
     }
 
-    private function readReply(): mixed
+    private function readReply(bool $allowInlineError = false): mixed
     {
         $line = $this->readLine();
         if ($line === '') {
@@ -391,7 +397,7 @@ final class QorkvClient
 
         return match ($prefix) {
             '+' => $body,
-            '-' => throw new QorkvException($body),
+            '-' => $allowInlineError ? new QorkvException($body) : throw new QorkvException($body),
             ':' => (int) $body,
             '$' => (function () use ($body): ?string {
                 $len = (int) $body;
@@ -409,7 +415,7 @@ final class QorkvClient
                 }
                 $items = [];
                 for ($i = 0; $i < $count; $i++) {
-                    $items[] = $this->readReply();
+                    $items[] = $this->readReply(true);
                 }
                 return $items;
             })(),
