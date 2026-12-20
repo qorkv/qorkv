@@ -1,0 +1,78 @@
+name: Publish APT & YUM Repository to GitHub Pages
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "GitHub Release tag to index (e.g. v1.0.0)"
+        required: true
+        default: "v1.0.0"
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  publish-pages:
+    name: Build & Deploy APT/YUM Pages Repo
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Download .deb and .rpm from GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mkdir -p artifacts
+          gh release download "${{ inputs.tag }}" --repo "${{ github.repository }}" --pattern "*.deb" --pattern "*.rpm" --dir artifacts
+
+      - name: Install dpkg-dev, apt-utils and createrepo-c
+        run: sudo apt-get update && sudo apt-get install -y dpkg-dev apt-utils createrepo-c
+
+      - name: Build APT and YUM/DNF indexes
+        run: |
+          mkdir -p site/apt/pool/main site/rpm
+          cp artifacts/*.deb site/apt/pool/main/ 2>/dev/null || true
+          cp artifacts/*.rpm site/rpm/ 2>/dev/null || true
+
+          cat << 'EOF' > site/apt/qorkv.list
+          deb [trusted=yes] https://qorkv.github.io/qorkv/apt ./
+          EOF
+
+          cat << 'EOF' > site/rpm/qorkv.repo
+          [qorkv]
+          name=QorKV Official YUM/DNF Repository
+          baseurl=https://qorkv.github.io/qorkv/rpm
+          enabled=1
+          gpgcheck=0
+          EOF
+
+          (cd site/apt && dpkg-scanpackages --multiversion pool/main > Packages && gzip -k -f Packages && apt-ftparchive \
+            -o APT::FTPArchive::Release::Origin="QorKV" \
+            -o APT::FTPArchive::Release::Label="QorKV Official APT Repository" \
+            -o APT::FTPArchive::Release::Suite="stable" \
+            -o APT::FTPArchive::Release::Codename="stable" \
+            -o APT::FTPArchive::Release::Architectures="amd64 arm64" \
+            -o APT::FTPArchive::Release::Components="main" \
+            release . > Release)
+
+          createrepo_c site/rpm
+
+          cat << 'EOF' > site/index.html
+          <!doctype html><html><head><meta charset="utf-8"><title>QorKV APT &amp; YUM Package Repository</title></head>
+          <body style="font-family:sans-serif;max-width:680px;margin:40px auto;line-height:1.6">
+          <h1>QorKV Official APT &amp; YUM Repository</h1>
+          <p>Debian / Ubuntu: <code>curl -fsSL https://qorkv.github.io/qorkv/apt/qorkv.list | sudo tee /etc/apt/sources.list.d/qorkv.list &amp;&amp; sudo apt-get update &amp;&amp; sudo apt-get install -y qorkv</code></p>
+          <p>RHEL / Rocky / Fedora: <code>sudo curl -fsSL https://qorkv.github.io/qorkv/rpm/qorkv.repo -o /etc/yum.repos.d/qorkv.repo &amp;&amp; sudo dnf install -y qorkv</code></p>
+          <p><a href="https://qorkv.com">qorkv.com</a> · <a href="https://github.com/qorkv/qorkv">github.com/qorkv/qorkv</a></p>
+          </body></html>
+          EOF
+
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+      - id: deployment
+        uses: actions/deploy-pages@v4

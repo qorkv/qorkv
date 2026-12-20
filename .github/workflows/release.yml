@@ -146,6 +146,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: release-*
           path: artifacts
           merge-multiple: true
 
@@ -157,6 +158,18 @@ jobs:
           mkdir -p site/apt/pool/main site/rpm
           cp artifacts/*.deb site/apt/pool/main/ 2>/dev/null || true
           cp artifacts/*.rpm site/rpm/ 2>/dev/null || true
+
+          cat << 'EOF' > site/apt/qorkv.list
+          deb [trusted=yes] https://qorkv.github.io/qorkv/apt ./
+          EOF
+
+          cat << 'EOF' > site/rpm/qorkv.repo
+          [qorkv]
+          name=QorKV Official YUM/DNF Repository
+          baseurl=https://qorkv.github.io/qorkv/rpm
+          enabled=1
+          gpgcheck=0
+          EOF
 
           # APT index with valid SHA256 checksums
           (cd site/apt && dpkg-scanpackages --multiversion pool/main > Packages && gzip -k -f Packages && apt-ftparchive \
@@ -196,6 +209,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
+          pattern: release-*
           path: artifacts
           merge-multiple: true
 
