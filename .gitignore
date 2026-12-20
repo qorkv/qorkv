@@ -1,5 +1,9 @@
 /target
 /qorkv_data
+/website
+docs/SECURITY_AUDIT_REPORT_*.md
+docs/SECURITY_AUDIT_FINDINGS_*.md
+docs/SECURITY_AUDIT_GPT_*.md
 **/*.rs.bk
 *.pdb
 .DS_Store
