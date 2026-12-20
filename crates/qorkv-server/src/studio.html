@@ -1,98 +1,319 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>QorKV Studio — Zero-Trust Hybrid DB Management</title>
+<title>QorKV Studio — Zero-Trust Hybrid Data Console</title>
 <style>
-  :root { --bg:#0b1120; --card:#111827; --border:#1f2937; --text:#f8fafc; --muted:#94a3b8; --accent:#38bdf8; --ok:#22c55e; --warn:#f59e0b; --danger:#ef4444; }
-  * { box-sizing:border-box; margin:0; padding:0; }
-  body { font-family:system-ui,-apple-system,sans-serif; background:var(--bg); color:var(--text); min-height:100vh; }
-  header { display:flex; align-items:center; justify-content:space-between; padding:14px 24px; border-bottom:1px solid var(--border); background:#0f172a; }
-  .brand { font-weight:800; font-size:18px; letter-spacing:.5px; display:flex; align-items:center; gap:10px; }
-  .pill { font-size:11px; padding:3px 8px; border-radius:999px; background:#0ea5e922; color:var(--accent); border:1px solid #0ea5e955; }
-  .auth-bar { display:flex; gap:8px; align-items:center; }
-  input, button { font-family:inherit; font-size:13px; border-radius:8px; border:1px solid var(--border); padding:7px 11px; }
-  input { background:#020617; color:var(--text); }
-  button { cursor:pointer; font-weight:600; background:var(--accent); color:#020617; border:none; }
-  button.sec { background:#1e293b; color:var(--text); border:1px solid #334155; }
-  button.danger { background:#7f1d1d; color:#fecaca; border:1px solid #dc2626; }
-  main { max-width:1360px; margin:20px auto; padding:0 20px 40px; display:grid; gap:16px; }
-  .kpis { display:grid; grid-template-columns:repeat(auto-fit,minmax(200px,1fr)); gap:12px; }
-  .card { background:var(--card); border:1px solid var(--border); border-radius:12px; padding:16px; }
-  .kpi-label { font-size:12px; color:var(--muted); margin-bottom:6px; }
-  .kpi-val { font-size:24px; font-weight:800; }
-  .bar { height:6px; background:#1e293b; border-radius:99px; margin-top:8px; overflow:hidden; }
-  .bar > div { height:100%; background:linear-gradient(90deg,#38bdf8,#818cf8); }
-  .grid-2 { display:grid; grid-template-columns:1.4fr 1fr; gap:16px; }
-  @media(max-width:960px){ .grid-2 { grid-template-columns:1fr; } }
-  table { width:100%; border-collapse:collapse; font-size:13px; margin-top:10px; }
-  th, td { text-align:left; padding:8px 10px; border-bottom:1px solid var(--border); }
-  th { color:var(--muted); font-size:11px; text-transform:uppercase; }
-  .badge { font-size:11px; padding:2px 7px; border-radius:6px; font-weight:600; background:#1e293b; color:#e2e8f0; }
-  .b-lz4 { background:#064e3b; color:#6ee7b7; }
-  .b-warm_disk { background:#78350f; color:#fcd34d; }
-  .b-inline { background:#1e3a8a; color:#93c5fd; }
-  pre { background:#020617; border:1px solid var(--border); border-radius:8px; padding:12px; font-size:12px; overflow:auto; max-height:280px; color:#a5f3fc; margin-top:10px; }
-  .row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  :root {
+    color-scheme: dark;
+    --bg: #0e1116; --surface: #141922; --card: #171d27; --code: #0a0d12;
+    --border: rgba(148,163,184,0.16); --border-strong: rgba(148,163,184,0.3);
+    --text: #f8fafc; --muted: #94a3b8; --dim: #64748b;
+    --primary: #19e0cb; --primary-fg: #071316; --accent: #38bdf8;
+    --ok: #00d67f; --warn: #f59e0b; --danger: #fb7185;
+    --grad: linear-gradient(135deg, #19e0cb 0%, #0ea5e9 100%);
+    --radius: 12px;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    --sans: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+  }
+  html[data-theme="light"] {
+    color-scheme: light;
+    --bg: #f4f7f9; --surface: #ffffff; --card: #ffffff; --code: #0f172a;
+    --border: #e2e8f0; --border-strong: #cbd5e1;
+    --text: #0f172a; --muted: #475569; --dim: #64748b;
+    --primary: #007d88; --primary-fg: #ffffff; --accent: #0284c7;
+    --ok: #059669; --warn: #d97706; --danger: #dc2626;
+    --grad: linear-gradient(135deg, #007d88 0%, #0284c7 100%);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body { font-family: var(--sans); background: var(--bg); color: var(--text); min-height: 100vh; display: flex; }
+
+  /* Sidebar */
+  .sidebar {
+    width: 248px; flex-shrink: 0; background: var(--surface); border-right: 1px solid var(--border);
+    display: flex; flex-direction: column; padding: 18px 14px; gap: 18px;
+  }
+  .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 16px; padding: 4px 8px; }
+  .brand-mark {
+    width: 30px; height: 30px; border-radius: 8px; background: var(--grad);
+    display: inline-flex; align-items: center; justify-content: center; color: var(--primary-fg); font-weight: 900; font-size: 14px;
+  }
+  .ver { font-family: var(--mono); font-size: 10px; padding: 2px 7px; border-radius: 999px; background: rgba(25,224,203,0.12); color: var(--primary); border: 1px solid rgba(25,224,203,0.3); }
+  .nav-group { display: flex; flex-direction: column; gap: 4px; }
+  .nav-title { font-family: var(--mono); font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--dim); padding: 6px 10px; }
+  .nav-btn {
+    display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
+    background: transparent; border: 1px solid transparent; color: var(--muted);
+    padding: 9px 12px; border-radius: 9px; font-size: 13px; font-weight: 600; cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .nav-btn:hover { background: var(--bg); color: var(--text); }
+  .nav-btn.active { background: rgba(25,224,203,0.12); color: var(--primary); border-color: rgba(25,224,203,0.3); }
+  .sidebar-foot { margin-top: auto; padding: 12px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border); font-size: 11px; color: var(--muted); }
+  .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--dim); margin-right: 6px; }
+  .status-dot.ok { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+
+  /* Main Workspace */
+  .workspace { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+  .topbar {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 14px 24px; background: var(--surface); border-bottom: 1px solid var(--border);
+  }
+  .auth-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .toolbar-right { display: flex; gap: 8px; align-items: center; }
+
+  input, textarea, select {
+    font-family: inherit; font-size: 13px; border-radius: 8px;
+    border: 1px solid var(--border-strong); background: var(--bg); color: var(--text);
+    padding: 8px 11px; outline: none;
+  }
+  input:focus, textarea:focus { border-color: var(--primary); }
+  button.btn {
+    font-family: inherit; font-size: 13px; font-weight: 600; border-radius: 8px;
+    padding: 8px 14px; cursor: pointer; border: 1px solid transparent; transition: all 0.15s ease;
+  }
+  .btn-primary { background: var(--grad); color: var(--primary-fg); }
+  .btn-primary:hover { filter: brightness(1.06); }
+  .btn-sec { background: var(--bg); color: var(--text); border-color: var(--border-strong); }
+  .btn-sec:hover { border-color: var(--primary); color: var(--primary); }
+  .btn-danger { background: rgba(251,113,133,0.14); color: var(--danger); border-color: rgba(251,113,133,0.4); }
+  .btn-icon { width: 34px; height: 34px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+
+  .content { padding: 22px 24px 40px; display: flex; flex-direction: column; gap: 18px; max-width: 1440px; width: 100%; }
+  .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
+  .card {
+    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
+    padding: 18px; display: flex; flex-direction: column; gap: 10px; min-width: 0;
+  }
+  .kpi-label { font-family: var(--mono); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+  .kpi-val { font-size: 22px; font-weight: 800; color: var(--text); }
+  .kpi-sub { font-size: 12px; color: var(--dim); }
+  .bar { height: 7px; background: var(--bg); border-radius: 999px; overflow: hidden; border: 1px solid var(--border); }
+  .bar > div { height: 100%; background: var(--grad); transition: width 0.3s ease; }
+
+  .view { display: none; flex-direction: column; gap: 16px; }
+  .view.active { display: flex; }
+  .grid-2 { display: grid; grid-template-columns: 1.35fr 1fr; gap: 16px; }
+  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+  .row-between { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); }
+  th { font-family: var(--mono); color: var(--primary); font-size: 11px; text-transform: uppercase; }
+  .badge { font-family: var(--mono); font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: 600; background: var(--bg); color: var(--text); border: 1px solid var(--border); }
+  .b-lz4 { color: var(--ok); border-color: rgba(0,214,127,0.35); }
+  .b-warm_disk { color: var(--warn); border-color: rgba(245,158,11,0.35); }
+  .b-inline { color: var(--accent); border-color: rgba(56,189,248,0.35); }
+
+  pre {
+    background: var(--code); border: 1px solid var(--border); border-radius: 9px;
+    padding: 13px 15px; font-family: var(--mono); font-size: 12px; line-height: 1.6;
+    overflow: auto; max-height: 320px; color: #cbd5e1; white-space: pre-wrap; word-break: break-word;
+  }
+  @media(max-width: 980px) {
+    body { flex-direction: column; }
+    .sidebar { width: 100%; border-right: none; border-bottom: 1px solid var(--border); flex-direction: row; align-items: center; flex-wrap: wrap; }
+    .nav-group { flex-direction: row; flex-wrap: wrap; }
+    .nav-title, .sidebar-foot { display: none; }
+    .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .grid-2 { grid-template-columns: 1fr; }
+  }
+  @media(max-width: 600px) { .kpis { grid-template-columns: 1fr; } }
 </style>
 </head>
 <body>
-<header>
-  <div class="brand">QorKV Studio <span class="pill">Zero-Trust • Hybrid RAM+Disk</span></div>
-  <div class="auth-bar">
-    <input id="tenant" placeholder="Tenant (e.g. tenant_a)" value="tenant_a">
-    <input id="token" type="password" placeholder="Tenant Token">
-    <button onclick="connect()">Connect</button>
-  </div>
-</header>
-<main>
-  <div class="kpis">
-    <div class="card"><div class="kpi-label">Hot RAM Usage</div><div class="kpi-val" id="kRam">—</div><div class="bar"><div id="ramBar" style="width:0%"></div></div></div>
-    <div class="card"><div class="kpi-label">Warm Disk Slab</div><div class="kpi-val" id="kDisk">—</div><div class="kpi-label" id="kSpill" style="margin-top:6px">Spilled: 0 | Promoted: 0</div></div>
-    <div class="card"><div class="kpi-label">Live Keys</div><div class="kpi-val" id="kKeys">—</div></div>
-    <div class="card"><div class="kpi-label">Total Operations</div><div class="kpi-val" id="kOps">—</div></div>
-  </div>
-  <div class="grid-2">
-    <div class="card">
-      <div class="row" style="justify-content:space-between">
-        <strong>Key & Data Explorer</strong>
-        <div class="row">
-          <input id="prefix" placeholder="Prefix filter (e.g. item:)" oninput="loadKeys()">
-          <button class="sec" onclick="loadAll()">Refresh</button>
-          <button class="sec" onclick="runCmd('QOR.COMPACT')">Compact Disk</button>
-          <button class="danger" onclick="if(confirm('Flush ONLY this tenant?')) runCmd('FLUSHDB')">Flush Tenant</button>
+  <aside class="sidebar">
+    <div class="brand">
+      <span class="brand-mark">Q</span>
+      <span>QorKV Studio</span>
+      <span class="ver">v1.2</span>
+    </div>
+    <nav class="nav-group">
+      <div class="nav-title" data-en="Workspace" data-tr="Çalışma Alanı">Workspace</div>
+      <button type="button" class="nav-btn active" data-view="overview" data-en="Overview &amp; Keys" data-tr="Genel Bakış &amp; Anahtarlar">Overview &amp; Keys</button>
+      <button type="button" class="nav-btn" data-view="sql" data-en="SQL Document Query" data-tr="SQL Belge Sorgu">SQL Document Query</button>
+      <button type="button" class="nav-btn" data-view="vector" data-en="AI Vector Search" data-tr="AI Vektör Arama">AI Vector Search</button>
+      <button type="button" class="nav-btn" data-view="queue" data-en="Delayed Job Queue" data-tr="Gecikmeli İş Kuyruğu">Delayed Job Queue</button>
+      <button type="button" class="nav-btn" data-view="cli" data-en="Web CLI Console" data-tr="Web CLI Konsolu">Web CLI Console</button>
+    </nav>
+    <div class="sidebar-foot">
+      <div><span class="status-dot" id="connDot"></span><strong id="connLabel">Disconnected</strong></div>
+      <div id="roleLabel" style="margin-top:4px">Role: —</div>
+    </div>
+  </aside>
+
+  <div class="workspace">
+    <header class="topbar">
+      <div class="auth-bar">
+        <input id="tenant" placeholder="Tenant (e.g. tenant_a)" value="tenant_a" style="width:160px">
+        <input id="token" type="password" placeholder="Tenant Token" style="width:200px" onkeydown="if(event.key==='Enter') connect()">
+        <button type="button" class="btn btn-primary" onclick="connect()" data-en="Connect" data-tr="Bağlan">Connect</button>
+        <button type="button" class="btn btn-sec" onclick="loadAll()" data-en="Refresh" data-tr="Yenile">Refresh</button>
+      </div>
+      <div class="toolbar-right">
+        <button type="button" class="btn btn-sec" id="langBtn" onclick="toggleLang()">TR</button>
+        <button type="button" class="btn btn-sec btn-icon" id="themeBtn" onclick="toggleTheme()" title="Toggle Light/Dark">☀</button>
+      </div>
+    </header>
+
+    <main class="content">
+      <div class="kpis">
+        <div class="card">
+          <div class="kpi-label" data-en="Hot RAM Tier" data-tr="Sıcak RAM Katmanı">Hot RAM Tier</div>
+          <div class="kpi-val" id="kRam">—</div>
+          <div class="bar"><div id="ramBar" style="width:0%"></div></div>
+        </div>
+        <div class="card">
+          <div class="kpi-label" data-en="Warm Disk Slab (AES-256)" data-tr="Warm Disk (AES-256)">Warm Disk Slab (AES-256)</div>
+          <div class="kpi-val" id="kDisk">—</div>
+          <div class="kpi-sub" id="kSpill">Spilled: 0 | Promoted: 0</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label" data-en="Live Keys" data-tr="Aktif Anahtarlar">Live Keys</div>
+          <div class="kpi-val" id="kKeys">—</div>
+          <div class="kpi-sub" data-en="Tenant-isolated namespace" data-tr="Kiracı izole alan">Tenant-isolated namespace</div>
+        </div>
+        <div class="card">
+          <div class="kpi-label" data-en="Total Operations" data-tr="Toplam İşlem">Total Operations</div>
+          <div class="kpi-val" id="kOps">—</div>
+          <div class="kpi-sub" data-en="Zero-Trust audited" data-tr="Sıfır-Güven denetimli">Zero-Trust audited</div>
         </div>
       </div>
-      <table>
-        <thead><tr><th>Key</th><th>Storage</th><th>RAM</th><th>TTL</th><th></th></tr></thead>
-        <tbody id="keyRows"><tr><td colspan="5" style="color:var(--muted)">Authenticate with your tenant token to inspect keys.</td></tr></tbody>
-      </table>
-      <pre id="inspector">Click "Inspect" on any key to preview value...</pre>
-    </div>
-    <div class="card">
-      <strong>Web CLI Console</strong>
-      <div class="row" style="margin-top:10px">
-        <input id="cliInput" style="flex:1" placeholder='e.g. SET item:42 "249.90" EX 300  |  QOR.EPOCH.BUMP pricing' onkeydown="if(event.key==='Enter') execCli()">
-        <button onclick="execCli()">Run</button>
-      </div>
-      <pre id="cliOut">Ready. Try: INFO, QOR.HOTKEYS 10, QOR.EPOCH.BUMP pricing</pre>
-      <div style="margin-top:16px">
-        <strong>Hot Keys & Big Keys (&gt;64 KiB)</strong>
-        <pre id="hotOut">—</pre>
-      </div>
-    </div>
+
+      <!-- VIEW 1: Overview & Keys -->
+      <section class="view active" id="view-overview">
+        <div class="grid-2">
+          <div class="card">
+            <div class="row-between">
+              <strong data-en="Key &amp; Data Explorer" data-tr="Anahtar ve Veri Gezgini">Key &amp; Data Explorer</strong>
+              <div class="row">
+                <input id="prefix" placeholder="Prefix (e.g. item:)" oninput="loadKeys()" style="width:160px">
+                <button type="button" class="btn btn-sec" onclick="runCmd('QOR.COMPACT', 'inspector')" data-en="Compact Disk" data-tr="Diski Sıkıştır">Compact Disk</button>
+                <button type="button" class="btn btn-danger" onclick="if(confirm('Flush ONLY this tenant?')) runCmd('FLUSHDB', 'inspector')" data-en="Flush Tenant" data-tr="Kiracıyı Temizle">Flush Tenant</button>
+              </div>
+            </div>
+            <div style="overflow-x:auto">
+              <table>
+                <thead><tr><th>Key</th><th>Tier</th><th>RAM</th><th>TTL</th><th></th></tr></thead>
+                <tbody id="keyRows"><tr><td colspan="5" style="color:var(--muted)">Authenticate with your tenant token to inspect keys.</td></tr></tbody>
+              </table>
+            </div>
+            <pre id="inspector">Select "Inspect" on any key to preview value...</pre>
+          </div>
+          <div class="card">
+            <strong data-en="Hot Keys &amp; Big Keys (&gt;64 KiB)" data-tr="Sıcak &amp; Büyük Anahtarlar (&gt;64 KiB)">Hot Keys &amp; Big Keys (&gt;64 KiB)</strong>
+            <pre id="hotOut">—</pre>
+            <strong data-en="Quick Command" data-tr="Hızlı Komut">Quick Command</strong>
+            <div class="row">
+              <input id="quickCli" style="flex:1" placeholder='SET hello "qorkv" EX 300' onkeydown="if(event.key==='Enter') execQuick()">
+              <button type="button" class="btn btn-primary" onclick="execQuick()">Run</button>
+            </div>
+            <pre id="quickOut">Ready. Try: INFO, QOR.HOTKEYS 10, QOR.EPOCH.BUMP catalog</pre>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 2: SQL Doc Query -->
+      <section class="view" id="view-sql">
+        <div class="card">
+          <strong data-en="SQL Document Query Runner" data-tr="SQL Belge Sorgu Çalıştırıcısı">SQL Document Query Runner</strong>
+          <textarea id="sqlInput" rows="3">QOR.QUERY products WHERE price <= 500 ORDER BY price ASC LIMIT 10</textarea>
+          <div class="row">
+            <button type="button" class="btn btn-primary" onclick="runFromInput('sqlInput', 'sqlOut')" data-en="Execute Query" data-tr="Sorguyu Çalıştır">Execute Query</button>
+          </div>
+          <pre id="sqlOut">Results will appear here...</pre>
+        </div>
+      </section>
+
+      <!-- VIEW 3: AI Vector Search -->
+      <section class="view" id="view-vector">
+        <div class="card">
+          <strong data-en="Native AI Vector Search (Cosine Top-K)" data-tr="Yerel AI Vektör Arama (Cosine Top-K)">Native AI Vector Search (Cosine Top-K)</strong>
+          <input id="vecInput" value="VEC.SEARCH kb_index [0.91,0.12,0.39] 5">
+          <div class="row">
+            <button type="button" class="btn btn-primary" onclick="runFromInput('vecInput', 'vecOut')" data-en="Run Vector Search" data-tr="Vektör Araması Yap">Run Vector Search</button>
+          </div>
+          <pre id="vecOut">Vector Top-K matches will appear here...</pre>
+        </div>
+      </section>
+
+      <!-- VIEW 4: Delayed Job Queue -->
+      <section class="view" id="view-queue">
+        <div class="card">
+          <strong data-en="Delayed Job Queue &amp; Dead-Letter Inspector" data-tr="Gecikmeli İş Kuyruğu &amp; DLQ İzleyici">Delayed Job Queue &amp; Dead-Letter Inspector</strong>
+          <div class="row">
+            <input id="queueName" value="emails" placeholder="Queue name" style="width:180px">
+            <button type="button" class="btn btn-primary" onclick="inspectQueue()" data-en="Inspect Queue" data-tr="Kuyruğu İncele">Inspect Queue</button>
+            <button type="button" class="btn btn-sec" onclick="pushSampleJob()" data-en="Push Test Job (5s delay)" data-tr="Test İşi Ekle (5sn gecikme)">Push Test Job (5s delay)</button>
+          </div>
+          <pre id="queueOut">Enter a queue name and click Inspect Queue...</pre>
+        </div>
+      </section>
+
+      <!-- VIEW 5: Web CLI -->
+      <section class="view" id="view-cli">
+        <div class="card">
+          <strong data-en="Interactive Web CLI Console" data-tr="İnteraktif Web CLI Konsolu">Interactive Web CLI Console</strong>
+          <div class="row">
+            <input id="cliInput" style="flex:1" placeholder='e.g. INFO  |  QOR.QUEUE.INFO emails  |  QOR.EPOCH.BUMP pricing' onkeydown="if(event.key==='Enter') runFromInput('cliInput', 'cliOut')">
+            <button type="button" class="btn btn-primary" onclick="runFromInput('cliInput', 'cliOut')">Run</button>
+          </div>
+          <pre id="cliOut">Ready.</pre>
+        </div>
+      </section>
+    </main>
   </div>
-</main>
+
 <script>
-function hdrs(){ return { 'X-QorKV-Tenant': document.getElementById('tenant').value.trim(), 'X-QorKV-Token': document.getElementById('token').value.trim(), 'Content-Type':'application/json' }; }
-function fmtBytes(b){ if(b>1048576) return (b/1048576).toFixed(2)+' MiB'; if(b>1024) return (b/1024).toFixed(1)+' KiB'; return b+' B'; }
-async function connect(){ await loadAll(); }
-async function loadAll(){
+let lang = localStorage.getItem('qorkv_studio_lang') || 'en';
+let theme = localStorage.getItem('qorkv_studio_theme') || 'dark';
+
+function applyPrefs() {
+  document.documentElement.setAttribute('data-theme', theme);
+  document.getElementById('themeBtn').textContent = theme === 'dark' ? '☀' : '☾';
+  document.getElementById('langBtn').textContent = lang === 'en' ? 'TR' : 'EN';
+  document.querySelectorAll('[data-en][data-tr]').forEach(el => {
+    el.textContent = el.getAttribute('data-' + lang);
+  });
+}
+function toggleTheme() { theme = theme === 'dark' ? 'light' : 'dark'; localStorage.setItem('qorkv_studio_theme', theme); applyPrefs(); }
+function toggleLang() { lang = lang === 'en' ? 'tr' : 'en'; localStorage.setItem('qorkv_studio_lang', lang); applyPrefs(); }
+applyPrefs();
+
+document.querySelectorAll('.nav-btn').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b === btn));
+    document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + btn.dataset.view));
+  });
+});
+
+function hdrs() {
+  return {
+    'X-QorKV-Tenant': document.getElementById('tenant').value.trim(),
+    'X-QorKV-Token': document.getElementById('token').value.trim(),
+    'Content-Type': 'application/json'
+  };
+}
+function fmtBytes(b) {
+  if (b > 1048576) return (b / 1048576).toFixed(2) + ' MiB';
+  if (b > 1024) return (b / 1024).toFixed(1) + ' KiB';
+  return b + ' B';
+}
+async function connect() { await loadAll(); }
+async function loadAll() {
   const r = await fetch('/api/v1/overview', { headers: hdrs() });
   const j = await r.json();
-  if(!j.ok){ document.getElementById('cliOut').textContent = 'Auth error: ' + j.error; return; }
+  if (!j.ok) {
+    document.getElementById('connDot').className = 'status-dot';
+    document.getElementById('connLabel').textContent = 'Auth Error';
+    document.getElementById('quickOut').textContent = 'Auth error: ' + j.error;
+    return;
+  }
   const d = j.data;
+  document.getElementById('connDot').className = 'status-dot ok';
+  document.getElementById('connLabel').textContent = document.getElementById('tenant').value.trim();
+  document.getElementById('roleLabel').textContent = 'Role: ' + (j.role || 'Admin') + (j.username ? ' (' + j.username + ')' : '');
   document.getElementById('kRam').textContent = fmtBytes(d.ram_bytes) + ' / ' + fmtBytes(d.ram_limit_bytes);
   const pct = d.ram_limit_bytes > 0 ? Math.min(100, (d.ram_bytes / d.ram_limit_bytes) * 100) : 0;
   document.getElementById('ramBar').style.width = pct.toFixed(1) + '%';
@@ -103,48 +324,61 @@ async function loadAll(){
   document.getElementById('hotOut').textContent = JSON.stringify({ hot_keys: d.top_hot_keys, big_keys: d.big_keys }, null, 2);
   await loadKeys();
 }
-async function loadKeys(){
+async function loadKeys() {
   const p = encodeURIComponent(document.getElementById('prefix').value.trim());
   const r = await fetch('/api/v1/keys?limit=100&prefix=' + p, { headers: hdrs() });
   const j = await r.json();
-  if(!j.ok) return;
+  if (!j.ok) return;
   const tb = document.getElementById('keyRows');
   tb.textContent = '';
-  if(!j.keys.length){
+  if (!j.keys.length) {
     const tr = document.createElement('tr');
     const td = document.createElement('td');
     td.colSpan = 5; td.style.color = 'var(--muted)'; td.textContent = 'No keys found.';
     tr.appendChild(td); tb.appendChild(tr); return;
   }
-  for(const k of j.keys){
+  for (const k of j.keys) {
     const tr = document.createElement('tr');
-    const tdKey = document.createElement('td');
-    const code = document.createElement('code'); code.textContent = k.key; tdKey.appendChild(code);
-    const tdKind = document.createElement('td');
-    const badge = document.createElement('span'); badge.className = 'badge b-' + String(k.kind).replace(/[^a-z0-9_]/gi,''); badge.textContent = k.kind; tdKind.appendChild(badge);
+    const tdKey = document.createElement('td'); tdKey.textContent = k.key;
+    const tdTier = document.createElement('td');
+    const sp = document.createElement('span'); sp.className = 'badge b-' + k.storage; sp.textContent = k.storage;
+    tdTier.appendChild(sp);
     const tdRam = document.createElement('td'); tdRam.textContent = fmtBytes(k.ram_bytes);
-    const tdTtl = document.createElement('td'); tdTtl.textContent = k.ttl_secs === null ? '∞' : (k.ttl_secs + 's');
+    const tdTtl = document.createElement('td'); tdTtl.textContent = k.ttl_secs >= 0 ? (k.ttl_secs + 's') : '∞';
     const tdAct = document.createElement('td');
-    const btn = document.createElement('button'); btn.className = 'sec'; btn.textContent = 'Inspect';
-    btn.addEventListener('click', () => inspectKey(encodeURIComponent(k.key)));
+    const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'btn btn-sec'; btn.textContent = 'Inspect';
+    btn.addEventListener('click', () => inspectKey(k.key));
     tdAct.appendChild(btn);
-    tr.append(tdKey, tdKind, tdRam, tdTtl, tdAct);
+    tr.append(tdKey, tdTier, tdRam, tdTtl, tdAct);
     tb.appendChild(tr);
   }
 }
-async function inspectKey(ek){
-  const r = await fetch('/api/v1/key?k=' + ek, { headers: hdrs() });
-  document.getElementById('inspector').textContent = JSON.stringify(await r.json(), null, 2);
+async function inspectKey(key) {
+  const r = await fetch('/api/v1/key?name=' + encodeURIComponent(key), { headers: hdrs() });
+  const j = await r.json();
+  document.getElementById('inspector').textContent = j.ok ? (key + ' =\n' + j.value) : ('Error: ' + j.error);
 }
-async function execCli(){
-  const cmd = document.getElementById('cliInput').value.trim();
-  if(!cmd) return;
-  await runCmd(cmd);
-}
-async function runCmd(cmd){
-  const r = await fetch('/api/v1/cli', { method:'POST', headers: hdrs(), body: JSON.stringify({ command: cmd }) });
-  document.getElementById('cliOut').textContent = '> ' + cmd + '\n' + JSON.stringify(await r.json(), null, 2);
+async function runCmd(cmd, outId) {
+  const r = await fetch('/api/v1/cli', { method: 'POST', headers: hdrs(), body: JSON.stringify({ command: cmd }) });
+  const j = await r.json();
+  document.getElementById(outId).textContent = j.ok ? (typeof j.result === 'string' ? j.result : JSON.stringify(j.result, null, 2)) : ('Error: ' + j.error);
   await loadAll();
+}
+function execQuick() {
+  const v = document.getElementById('quickCli').value.trim();
+  if (v) runCmd(v, 'quickOut');
+}
+function runFromInput(inId, outId) {
+  const v = document.getElementById(inId).value.trim();
+  if (v) runCmd(v, outId);
+}
+function inspectQueue() {
+  const q = document.getElementById('queueName').value.trim() || 'emails';
+  runCmd('QOR.QUEUE.INFO ' + q, 'queueOut');
+}
+function pushSampleJob() {
+  const q = document.getElementById('queueName').value.trim() || 'emails';
+  runCmd('QOR.QUEUE.PUSH ' + q + ' {"source":"studio","ts":' + Date.now() + '} DELAY 5 RETRIES 3', 'queueOut');
 }
 </script>
 </body>

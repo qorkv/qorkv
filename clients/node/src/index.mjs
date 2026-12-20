@@ -156,6 +156,37 @@ export class QorkvClient {
     return { allowed: Number(allowed) === 1, remaining: Number(remaining), resetMs: Number(resetMs) };
   }
 
+  async queuePush(queue, payload, { delaySeconds = 0, maxRetries = 3 } = {}) {
+    const args = ['QOR.QUEUE.PUSH', queue, String(payload)];
+    if (delaySeconds > 0) args.push('DELAY', String(delaySeconds));
+    if (maxRetries >= 0) args.push('RETRIES', String(maxRetries));
+    return Number(await this.command(args));
+  }
+
+  async queuePop(queue, visibilitySeconds = 30) {
+    const res = await this.command(['QOR.QUEUE.POP', queue, String(visibilitySeconds)]);
+    if (!Array.isArray(res) || res.length < 3) return null;
+    return { id: Number(res[0]), payload: String(res[1]), attempts: Number(res[2]) };
+  }
+
+  async queueAck(queue, jobId) {
+    return Number(await this.command(['QOR.QUEUE.ACK', queue, String(jobId)])) === 1;
+  }
+
+  async queueNack(queue, jobId) {
+    return String(await this.command(['QOR.QUEUE.NACK', queue, String(jobId)]));
+  }
+
+  async queueInfo(queue) {
+    const res = await this.command(['QOR.QUEUE.INFO', queue]);
+    return {
+      ready: Number(res[0] || 0),
+      delayed: Number(res[1] || 0),
+      inFlight: Number(res[2] || 0),
+      dlq: Number(res[3] || 0),
+    };
+  }
+
   async vecSet(index, id, vector, meta = null) {
     const args = ['VEC.SET', index, String(id), JSON.stringify(vector)];
     if (meta !== null) args.push(JSON.stringify(meta));

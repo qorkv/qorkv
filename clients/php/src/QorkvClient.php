@@ -277,6 +277,59 @@ final class QorkvClient
     }
 
     /**
+     * Pushes a job into a tenant-isolated delayed job queue and returns its job ID.
+     */
+    public function queuePush(string $queue, string $payload, int $delaySeconds = 0, int $maxRetries = 3): int
+    {
+        $args = ['QOR.QUEUE.PUSH', $queue, $payload];
+        if ($delaySeconds > 0) {
+            $args[] = 'DELAY';
+            $args[] = (string) $delaySeconds;
+        }
+        if ($maxRetries >= 0) {
+            $args[] = 'RETRIES';
+            $args[] = (string) $maxRetries;
+        }
+        return (int) $this->command($args);
+    }
+
+    /**
+     * Leases the next ready job from a queue (or returns null when empty).
+     * @return array{id: int, payload: string, attempts: int}|null
+     */
+    public function queuePop(string $queue, int $visibilitySeconds = 30): ?array
+    {
+        $res = $this->command(['QOR.QUEUE.POP', $queue, (string) $visibilitySeconds]);
+        if (!is_array($res) || count($res) < 3) {
+            return null;
+        }
+        return ['id' => (int) $res[0], 'payload' => (string) $res[1], 'attempts' => (int) $res[2]];
+    }
+
+    public function queueAck(string $queue, int $jobId): bool
+    {
+        return (int) $this->command(['QOR.QUEUE.ACK', $queue, (string) $jobId]) === 1;
+    }
+
+    public function queueNack(string $queue, int $jobId): string
+    {
+        return (string) $this->command(['QOR.QUEUE.NACK', $queue, (string) $jobId]);
+    }
+
+    /** @return array{ready: int, delayed: int, in_flight: int, dlq: int} */
+    public function queueInfo(string $queue): array
+    {
+        /** @var array<int, mixed> $res */
+        $res = $this->command(['QOR.QUEUE.INFO', $queue]);
+        return [
+            'ready' => (int) ($res[0] ?? 0),
+            'delayed' => (int) ($res[1] ?? 0),
+            'in_flight' => (int) ($res[2] ?? 0),
+            'dlq' => (int) ($res[3] ?? 0),
+        ];
+    }
+
+    /**
      * Sends multiple commands in a single batched TCP/TLS write and returns all replies.
      *
      * @param list<list<string>> $commands

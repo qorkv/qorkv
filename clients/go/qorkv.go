@@ -133,6 +133,43 @@ func (c *Client) SaveSnapshot() (int64, int64, error) {
 	return keys, size, nil
 }
 
+// QueuePush enqueues a delayed job and returns its monotonic job ID.
+func (c *Client) QueuePush(queue, payload string, delaySecs, maxRetries int) (int64, error) {
+	args := []string{"QOR.QUEUE.PUSH", queue, payload}
+	if delaySecs > 0 {
+		args = append(args, "DELAY", strconv.Itoa(delaySecs))
+	}
+	if maxRetries >= 0 {
+		args = append(args, "RETRIES", strconv.Itoa(maxRetries))
+	}
+	v, err := c.Do(args...)
+	if err != nil {
+		return 0, err
+	}
+	id, _ := v.(int64)
+	return id, nil
+}
+
+// QueueAck acknowledges a leased job.
+func (c *Client) QueueAck(queue string, jobID int64) (bool, error) {
+	v, err := c.Do("QOR.QUEUE.ACK", queue, strconv.FormatInt(jobID, 10))
+	if err != nil {
+		return false, err
+	}
+	n, _ := v.(int64)
+	return n == 1, nil
+}
+
+// QueueNack negatively acknowledges a job, triggering retry or DLQ routing.
+func (c *Client) QueueNack(queue string, jobID int64) (string, error) {
+	v, err := c.Do("QOR.QUEUE.NACK", queue, strconv.FormatInt(jobID, 10))
+	if err != nil {
+		return "", err
+	}
+	s, _ := v.(string)
+	return s, nil
+}
+
 // Pipeline sends multiple commands in a single flushed TCP/TLS write.
 func (c *Client) Pipeline(commands [][]string) ([]any, error) {
 	var buf bytes.Buffer

@@ -1,44 +1,52 @@
-import type { ConnectionOptions } from 'node:tls';
-
 export interface QorkvClientOptions {
   host?: string;
   port?: number;
-  tenantUser?: string | null;
-  token?: string | null;
+  tenant?: string;
+  token?: string;
   tls?: boolean;
-  tlsOptions?: ConnectionOptions;
+  timeoutMs?: number;
 }
 
-export interface SetOptions {
-  ttlSeconds?: number | null;
-  nx?: boolean;
+export interface RateLimitResult {
+  allowed: boolean;
+  remaining: number;
+  resetMs: number;
+}
+
+export interface QueueJob {
+  id: number;
+  payload: string;
+  attempts: number;
+}
+
+export interface QueueInfo {
+  ready: number;
+  delayed: number;
+  inFlight: number;
+  dlq: number;
 }
 
 export class QorkvClient {
   constructor(options?: QorkvClientOptions);
   connect(): Promise<this>;
-  auth(tenantUser: string | null, token: string): Promise<string>;
-  ping(msg?: string): Promise<string>;
+  close(): void;
+  command(args: string[]): Promise<any>;
+  pipeline(commands: string[][]): Promise<any[]>;
   get(key: string): Promise<string | null>;
-  set(key: string, value: string | number, options?: SetOptions): Promise<boolean>;
+  set(key: string, value: string, opts?: { ttlSeconds?: number | null; nx?: boolean }): Promise<boolean>;
   del(...keys: string[]): Promise<number>;
   incr(key: string, by?: number): Promise<number>;
   epochBump(scope: string): Promise<number>;
-  idempotentClaim(key: string, value: string, ttlSeconds?: number): Promise<{ claimed: boolean; value: string }>;
-  bfAdd(key: string, item: string): Promise<boolean>;
-  bfExists(key: string, item: string): Promise<boolean>;
-  auditVerify(): Promise<{ valid: boolean; entries: number }>;
-  sweep(): Promise<number>;
-  docPut(collection: string, id: string | number, doc: Record<string, unknown>): Promise<boolean>;
+  docPut(collection: string, id: string | number, doc: Record<string, any>): Promise<boolean>;
   docDel(collection: string, id: string | number): Promise<boolean>;
-  indexCreate(collection: string, field: string): Promise<number>;
-  query<T = unknown>(sql: string): Promise<T>;
-  rateLimit(key: string, limit: number, windowMs: number): Promise<{ allowed: boolean; remaining: number; resetMs: number }>;
-  vecSet(index: string, id: string | number, vector: number[], meta?: Record<string, unknown> | null): Promise<boolean>;
-  vecDel(index: string, id: string | number): Promise<boolean>;
-  vecSearch(index: string, queryVector: number[], topK?: number): Promise<Array<{ id: string; score: number; meta?: Record<string, unknown> }>>;
-  vecInfo(index: string): Promise<{ count: number; dim: number }>;
-  pipeline(commands: Array<Array<string | number>>): Promise<unknown[]>;
-  command(args: Array<string | number>): Promise<unknown>;
-  close(): void;
+  indexCreate(collection: string, field: string): Promise<any>;
+  query(sql: string): Promise<any[]>;
+  rateLimit(key: string, limit: number, windowMs: number): Promise<RateLimitResult>;
+  vecSet(index: string, id: string | number, vector: number[], meta?: Record<string, any> | null): Promise<boolean>;
+  vecSearch(index: string, queryVector: number[], topK?: number): Promise<any[]>;
+  queuePush(queue: string, payload: string, opts?: { delaySeconds?: number; maxRetries?: number }): Promise<number>;
+  queuePop(queue: string, visibilitySeconds?: number): Promise<QueueJob | null>;
+  queueAck(queue: string, jobId: number): Promise<boolean>;
+  queueNack(queue: string, jobId: number): Promise<string>;
+  queueInfo(queue: string): Promise<QueueInfo>;
 }

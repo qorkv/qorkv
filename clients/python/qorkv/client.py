@@ -135,6 +135,35 @@ class QorkvClient:
         res = self.command(["VEC.INFO", index])
         return (int(res[0]), int(res[1]))
 
+    def queue_push(self, queue: str, payload: str, delay_seconds: int = 0, max_retries: int = 3) -> int:
+        args: list[str] = ["QOR.QUEUE.PUSH", queue, payload]
+        if delay_seconds > 0:
+            args.extend(["DELAY", str(delay_seconds)])
+        if max_retries >= 0:
+            args.extend(["RETRIES", str(max_retries)])
+        return int(self.command(args))
+
+    def queue_pop(self, queue: str, visibility_seconds: int = 30) -> dict[str, Any] | None:
+        res = self.command(["QOR.QUEUE.POP", queue, str(visibility_seconds)])
+        if not isinstance(res, list) or len(res) < 3:
+            return None
+        return {"id": int(res[0]), "payload": str(res[1]), "attempts": int(res[2])}
+
+    def queue_ack(self, queue: str, job_id: int) -> bool:
+        return int(self.command(["QOR.QUEUE.ACK", queue, str(job_id)])) == 1
+
+    def queue_nack(self, queue: str, job_id: int) -> str:
+        return str(self.command(["QOR.QUEUE.NACK", queue, str(job_id)]))
+
+    def queue_info(self, queue: str) -> dict[str, int]:
+        res = self.command(["QOR.QUEUE.INFO", queue])
+        return {
+            "ready": int(res[0]),
+            "delayed": int(res[1]),
+            "in_flight": int(res[2]),
+            "dlq": int(res[3]),
+        }
+
     def pipeline(self, commands: Sequence[Sequence[str | bytes]]) -> list[Any]:
         if not commands:
             return []
