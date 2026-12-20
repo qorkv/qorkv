@@ -26,6 +26,9 @@ struct Args {
     /// Commands per TCP pipeline batch in "network" mode
     #[arg(long, default_value_t = 32)]
     pipeline: usize,
+    /// Emit machine-readable JSON benchmark report for CI regression tracking
+    #[arg(long, default_value_t = false)]
+    json: bool,
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -374,28 +377,43 @@ async fn run_network_benchmark(args: Args) -> Result<(), Box<dyn std::error::Err
     let get_rps = (conns * per_conn) as f64 / get_elapsed.as_secs_f64();
     all_rtts.sort_unstable();
 
-    println!("================================================================");
-    println!(" QorKV TCP RESP Pipelined Network Benchmark Report");
-    println!("================================================================");
-    println!(" Operations           : {}", conns * per_conn);
-    println!(" Concurrent Clients   : {}", conns);
-    println!(" Pipeline Batch Size  : {}", pipeline);
-    println!("----------------------------------------------------------------");
-    println!(
-        " TCP SET Throughput   : {:.0} req/sec ({:.2?})",
-        set_rps, set_elapsed
-    );
-    println!(
-        " TCP GET Throughput   : {:.0} req/sec ({:.2?})",
-        get_rps, get_elapsed
-    );
-    println!(
-        " Batch RTT p50/p95/p99: {} us / {} us / {} us",
-        percentile(&all_rtts, 50.0),
-        percentile(&all_rtts, 95.0),
-        percentile(&all_rtts, 99.0)
-    );
-    println!("================================================================");
+    if args.json {
+        println!(
+            "{{\"version\":\"{}\",\"mode\":\"network\",\"operations\":{},\"clients\":{},\"pipeline\":{},\"set_rps\":{:.0},\"get_rps\":{:.0},\"p50_us\":{},\"p95_us\":{},\"p99_us\":{}}}",
+            env!("CARGO_PKG_VERSION"),
+            conns * per_conn,
+            conns,
+            pipeline,
+            set_rps,
+            get_rps,
+            percentile(&all_rtts, 50.0),
+            percentile(&all_rtts, 95.0),
+            percentile(&all_rtts, 99.0)
+        );
+    } else {
+        println!("================================================================");
+        println!(" QorKV TCP RESP Pipelined Network Benchmark Report");
+        println!("================================================================");
+        println!(" Operations           : {}", conns * per_conn);
+        println!(" Concurrent Clients   : {}", conns);
+        println!(" Pipeline Batch Size  : {}", pipeline);
+        println!("----------------------------------------------------------------");
+        println!(
+            " TCP SET Throughput   : {:.0} req/sec ({:.2?})",
+            set_rps, set_elapsed
+        );
+        println!(
+            " TCP GET Throughput   : {:.0} req/sec ({:.2?})",
+            get_rps, get_elapsed
+        );
+        println!(
+            " Batch RTT p50/p95/p99: {} us / {} us / {} us",
+            percentile(&all_rtts, 50.0),
+            percentile(&all_rtts, 95.0),
+            percentile(&all_rtts, 99.0)
+        );
+        println!("================================================================");
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
     Ok(())

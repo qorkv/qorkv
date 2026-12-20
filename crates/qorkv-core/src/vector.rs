@@ -272,14 +272,54 @@ fn normalize(v: &[f32]) -> Result<Box<[f32]>, CoreError> {
         .into_boxed_slice())
 }
 
+/// 8-way unrolled zero-unsafe SIMD-friendly dot product.
+/// Breaking the floating-point dependency chain into 8 independent accumulators
+/// allows LLVM to auto-vectorize into AVX2/SSE/NEON FMA instructions without `unsafe`.
 #[inline]
 fn dot_product(a: &[f32], b: &[f32]) -> f32 {
-    a.iter().zip(b.iter()).map(|(&x, &y)| x * y).sum()
+    let mut s0 = 0.0f32;
+    let mut s1 = 0.0f32;
+    let mut s2 = 0.0f32;
+    let mut s3 = 0.0f32;
+    let mut s4 = 0.0f32;
+    let mut s5 = 0.0f32;
+    let mut s6 = 0.0f32;
+    let mut s7 = 0.0f32;
+
+    let (a_chunks, a_rem) = a.as_chunks::<8>();
+    let (b_chunks, b_rem) = b.as_chunks::<8>();
+
+    for (ac, bc) in a_chunks.iter().zip(b_chunks.iter()) {
+        s0 += ac[0] * bc[0];
+        s1 += ac[1] * bc[1];
+        s2 += ac[2] * bc[2];
+        s3 += ac[3] * bc[3];
+        s4 += ac[4] * bc[4];
+        s5 += ac[5] * bc[5];
+        s6 += ac[6] * bc[6];
+        s7 += ac[7] * bc[7];
+    }
+
+    let mut tail = 0.0f32;
+    for (&x, &y) in a_rem.iter().zip(b_rem.iter()) {
+        tail += x * y;
+    }
+
+    ((s0 + s1) + (s2 + s3)) + ((s4 + s5) + (s6 + s7)) + tail
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vector_simd_dot_product_matches_scalar_reference() {
+        let a: Vec<f32> = (0..1539).map(|i| ((i % 17) as f32 - 8.0) * 0.031).collect();
+        let b: Vec<f32> = (0..1539).map(|i| ((i % 13) as f32 - 6.0) * 0.027).collect();
+        let scalar: f32 = a.iter().zip(b.iter()).map(|(&x, &y)| x * y).sum();
+        let simd = dot_product(&a, &b);
+        assert!((scalar - simd).abs() < 1e-3, "scalar={scalar} simd={simd}");
+    }
 
     #[test]
     fn vector_cosine_topk_search_and_dimension_guard() {
