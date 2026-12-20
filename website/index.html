@@ -1,0 +1,555 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>QorKV — Memory-Safe, Low-RAM Hybrid KV, SQL &amp; Vector Engine in Rust</title>
+  <meta name="description" content="QorKV is a #![forbid(unsafe_code)] Rust in-memory data store with Hot RAM + AES-256-GCM Warm Disk, 1.13M req/s pipelined RESP2/3, Zero-Trust RBAC, SQL Document Query, and Native Vector Search.">
+  <meta property="og:title" content="QorKV — Hybrid In-Memory KV, SQL &amp; Vector Engine in Rust">
+  <meta property="og:description" content="1.13M req/s TCP throughput, 3.03 MiB idle RAM, AES-256-GCM Warm Disk, TLS 1.3/mTLS, S3-FIFO + W-TinyLFU, SQL Query &amp; Vector Search. Apache-2.0 Open Source.">
+  <meta property="og:type" content="website">
+  <meta property="og:url" content="https://qorkv.com/">
+  <link rel="canonical" href="https://qorkv.com/">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "QorKV",
+    "applicationCategory": "DeveloperApplication",
+    "operatingSystem": "Linux, macOS, Windows",
+    "url": "https://qorkv.com",
+    "softwareVersion": "1.0.0",
+    "license": "https://www.apache.org/licenses/LICENSE-2.0",
+    "author": { "@type": "Organization", "name": "NLKSoft" }
+  }
+  </script>
+  <style>
+    :root {
+      --bg: #07090f;
+      --bg-elev: #0e131f;
+      --bg-card: #111827;
+      --border: rgba(148, 163, 184, 0.14);
+      --border-hi: rgba(56, 189, 248, 0.4);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --accent-2: #818cf8;
+      --emerald: #34d399;
+      --amber: #fbbf24;
+      --radius: 14px;
+      --mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+      --sans: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html { scroll-behavior: smooth; }
+    body {
+      font-family: var(--sans);
+      background:
+        radial-gradient(900px 500px at 50% -10%, rgba(56, 189, 248, 0.14), transparent 70%),
+        radial-gradient(700px 400px at 85% 20%, rgba(129, 140, 248, 0.10), transparent 70%),
+        var(--bg);
+      color: var(--text);
+      line-height: 1.6;
+      -webkit-font-smoothing: antialiased;
+    }
+    a { color: inherit; text-decoration: none; }
+    .container { max-width: 1140px; margin: 0 auto; padding: 0 24px; }
+
+    /* Nav */
+    header {
+      position: sticky; top: 0; z-index: 40;
+      backdrop-filter: blur(14px);
+      background: rgba(7, 9, 15, 0.78);
+      border-bottom: 1px solid var(--border);
+    }
+    .nav {
+      display: flex; align-items: center; justify-content: space-between;
+      height: 68px; gap: 16px;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 1.2rem; letter-spacing: -0.02em; }
+    .brand-badge {
+      font-size: 0.7rem; font-weight: 600; padding: 2px 8px; border-radius: 999px;
+      background: rgba(56, 189, 248, 0.14); color: var(--accent); border: 1px solid rgba(56, 189, 248, 0.25);
+    }
+    .nav-links { display: flex; align-items: center; gap: 26px; font-size: 0.92rem; color: var(--muted); }
+    .nav-links a:hover { color: var(--text); }
+    .btn {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 10px 18px; border-radius: 10px; font-weight: 600; font-size: 0.92rem;
+      transition: transform 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
+      cursor: pointer; border: 1px solid transparent;
+    }
+    .btn-primary {
+      background: linear-gradient(135deg, #38bdf8, #6366f1);
+      color: #040712; box-shadow: 0 8px 28px rgba(56, 189, 248, 0.25);
+    }
+    .btn-primary:hover { transform: translateY(-1px); box-shadow: 0 12px 34px rgba(56, 189, 248, 0.35); }
+    .btn-ghost {
+      background: rgba(255, 255, 255, 0.04); border-color: var(--border); color: var(--text);
+    }
+    .btn-ghost:hover { border-color: var(--border-hi); background: rgba(56, 189, 248, 0.08); }
+
+    /* Hero */
+    .hero { padding: 84px 0 56px; text-align: center; }
+    .pill {
+      display: inline-flex; align-items: center; gap: 8px;
+      padding: 6px 14px; border-radius: 999px; font-size: 0.82rem; font-weight: 600;
+      background: rgba(52, 211, 153, 0.1); color: var(--emerald);
+      border: 1px solid rgba(52, 211, 153, 0.25); margin-bottom: 22px;
+    }
+    .hero h1 {
+      font-size: clamp(2.3rem, 5vw, 4rem); font-weight: 800; line-height: 1.08;
+      letter-spacing: -0.035em; max-width: 880px; margin: 0 auto 20px;
+    }
+    .grad {
+      background: linear-gradient(135deg, #38bdf8 0%, #818cf8 55%, #34d399 100%);
+      -webkit-background-clip: text; background-clip: text; color: transparent;
+    }
+    .hero p {
+      max-width: 680px; margin: 0 auto 32px; font-size: 1.12rem; color: var(--muted);
+    }
+    .hero-cta { display: flex; justify-content: center; flex-wrap: wrap; gap: 12px; margin-bottom: 48px; }
+
+    /* Stat strip */
+    .stats {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 14px;
+      max-width: 980px; margin: 0 auto;
+    }
+    .stat {
+      background: rgba(17, 24, 39, 0.72); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 20px 18px; text-align: left;
+    }
+    .stat-val { font-size: 1.75rem; font-weight: 800; letter-spacing: -0.03em; color: var(--text); font-family: var(--mono); }
+    .stat-lbl { font-size: 0.82rem; color: var(--muted); margin-top: 4px; }
+
+    /* Sections */
+    section { padding: 72px 0; }
+    .sec-head { max-width: 720px; margin-bottom: 36px; }
+    .sec-eyebrow {
+      font-family: var(--mono); font-size: 0.78rem; font-weight: 600;
+      text-transform: uppercase; letter-spacing: 0.1em; color: var(--accent); margin-bottom: 8px;
+    }
+    .sec-head h2 { font-size: clamp(1.65rem, 3vw, 2.35rem); font-weight: 800; letter-spacing: -0.025em; margin-bottom: 10px; }
+    .sec-head p { color: var(--muted); font-size: 1rem; }
+
+    /* Feature Grid */
+    .grid-3 { display: grid; grid-template-columns: repeat(3, 1fr); gap: 18px; }
+    .card {
+      background: var(--bg-elev); border: 1px solid var(--border);
+      border-radius: var(--radius); padding: 24px;
+      transition: border-color 0.2s ease, transform 0.2s ease;
+    }
+    .card:hover { border-color: var(--border-hi); transform: translateY(-2px); }
+    .card-icon {
+      width: 40px; height: 40px; border-radius: 10px; display: inline-flex;
+      align-items: center; justify-content: center; margin-bottom: 14px;
+      background: rgba(56, 189, 248, 0.12); color: var(--accent); font-family: var(--mono); font-weight: 700;
+    }
+    .card h3 { font-size: 1.05rem; font-weight: 700; margin-bottom: 8px; }
+    .card p { font-size: 0.92rem; color: var(--muted); }
+
+    /* Tabs + Codebox */
+    .tab-shell {
+      background: var(--bg-elev); border: 1px solid var(--border);
+      border-radius: var(--radius); overflow: hidden;
+    }
+    .tab-bar {
+      display: flex; flex-wrap: wrap; gap: 4px; padding: 10px 12px;
+      background: rgba(15, 23, 42, 0.9); border-bottom: 1px solid var(--border);
+      align-items: center; justify-content: space-between;
+    }
+    .tab-group { display: flex; flex-wrap: wrap; gap: 6px; }
+    .tab-btn {
+      background: transparent; border: 1px solid transparent; color: var(--muted);
+      padding: 7px 14px; border-radius: 8px; font-size: 0.85rem; font-weight: 600;
+      cursor: pointer; font-family: var(--sans);
+    }
+    .tab-btn.active {
+      background: rgba(56, 189, 248, 0.14); color: var(--accent);
+      border-color: rgba(56, 189, 248, 0.35);
+    }
+    .copy-btn {
+      background: rgba(255, 255, 255, 0.05); border: 1px solid var(--border);
+      color: var(--muted); padding: 6px 12px; border-radius: 8px; font-size: 0.8rem;
+      cursor: pointer; font-family: var(--mono);
+    }
+    .copy-btn:hover { color: var(--text); border-color: var(--border-hi); }
+    pre {
+      padding: 20px 22px; overflow-x: auto; font-family: var(--mono);
+      font-size: 0.86rem; line-height: 1.65; color: #e2e8f0;
+    }
+    .tab-panel { display: none; }
+    .tab-panel.active { display: block; }
+
+    /* Benchmarks */
+    .bench-grid { display: grid; grid-template-columns: 1.15fr 1fr; gap: 20px; align-items: stretch; }
+    .bar-row { margin-bottom: 18px; }
+    .bar-top { display: flex; justify-content: space-between; font-size: 0.88rem; margin-bottom: 6px; }
+    .bar-top span:last-child { font-family: var(--mono); font-weight: 700; color: var(--accent); }
+    .bar-track { height: 10px; background: rgba(148, 163, 184, 0.12); border-radius: 999px; overflow: hidden; }
+    .bar-fill { height: 100%; border-radius: 999px; background: linear-gradient(90deg, #38bdf8, #818cf8); }
+    .bar-fill.green { background: linear-gradient(90deg, #34d399, #38bdf8); }
+
+    /* Comparison Table */
+    .table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg-elev); }
+    table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+    th, td { padding: 14px 16px; text-align: left; border-bottom: 1px solid var(--border); }
+    th { font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); background: rgba(15, 23, 42, 0.7); }
+    tr:last-child td { border-bottom: none; }
+    .yes { color: var(--emerald); font-weight: 700; }
+    .no { color: #64748b; }
+
+    /* Footer */
+    footer {
+      border-top: 1px solid var(--border); padding: 40px 0;
+      color: var(--muted); font-size: 0.88rem;
+    }
+    .foot-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 16px; }
+
+    @media (max-width: 900px) {
+      .stats { grid-template-columns: repeat(2, 1fr); }
+      .grid-3 { grid-template-columns: 1fr; }
+      .bench-grid { grid-template-columns: 1fr; }
+      .nav-links { display: none; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="container nav">
+      <a href="#" class="brand">
+        <svg width="28" height="28" viewBox="0 0 32 32" fill="none" aria-hidden="true">
+          <rect width="32" height="32" rx="8" fill="url(#qorGrad)"/>
+          <circle cx="15" cy="15" r="7" stroke="#040712" stroke-width="3.2"/>
+          <path d="M19.5 19.5L25 25" stroke="#040712" stroke-width="3.2" stroke-linecap="round"/>
+          <defs>
+            <linearGradient id="qorGrad" x1="0" y1="0" x2="32" y2="32">
+              <stop stop-color="#38bdf8"/><stop offset="1" stop-color="#6366f1"/>
+            </linearGradient>
+          </defs>
+        </svg>
+        <span>QorKV</span>
+        <span class="brand-badge">v1.0.0 · Apache-2.0</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary">
+        <a href="#features">Features</a>
+        <a href="#queries">SQL &amp; Vector</a>
+        <a href="#benchmarks">Benchmarks</a>
+        <a href="#install">Install</a>
+        <a href="#sdks">SDKs</a>
+      </nav>
+      <div style="display:flex;gap:10px;">
+        <a class="btn btn-ghost" href="https://github.com/qorkv/qorkv" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a class="btn btn-primary" href="#install">Get Started</a>
+      </div>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container">
+        <div class="pill">#![forbid(unsafe_code)] · Pure Safe Rust · Redis/Valkey RESP2/3 Compatible</div>
+        <h1>The <span class="grad">Zero-Trust Hybrid</span> KV, SQL &amp; Vector Engine.</h1>
+        <p>
+          Drop-in Redis/Valkey protocol compatibility powered by 64-shard Rust, Hot RAM + AES-256-GCM Warm Disk,
+          S3-FIFO &amp; W-TinyLFU caching, read-only SQL document queries, and native AI Vector Search — in a 3 MiB footprint.
+        </p>
+        <div class="hero-cta">
+          <a class="btn btn-primary" href="#install">Quick Install</a>
+          <a class="btn btn-ghost" href="#benchmarks">View Linux Benchmarks</a>
+          <a class="btn btn-ghost" href="https://github.com/qorkv/qorkv" target="_blank" rel="noopener noreferrer">Source on GitHub →</a>
+        </div>
+
+        <div class="stats">
+          <div class="stat">
+            <div class="stat-val">1.13M</div>
+            <div class="stat-lbl">TCP Pipelined SET req/sec (Linux, 8 clients)</div>
+          </div>
+          <div class="stat">
+            <div class="stat-val">3.03 MiB</div>
+            <div class="stat-lbl">Idle RAM footprint with Studio &amp; Metrics</div>
+          </div>
+          <div class="stat">
+            <div class="stat-val">10 µs</div>
+            <div class="stat-lbl">p50 hot RAM GET latency (42/42 tests pass)</div>
+          </div>
+          <div class="stat">
+            <div class="stat-val">0 unsafe</div>
+            <div class="stat-lbl">CI-enforced #![forbid(unsafe_code)] Rust</div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="features">
+      <div class="container">
+        <div class="sec-head">
+          <div class="sec-eyebrow">Architecture</div>
+          <h2>Engineered for Multi-Tenant SaaS &amp; Modern AI Workloads</h2>
+          <p>Combining peer-reviewed caching algorithms with production-grade cryptography and zero-dependency operations.</p>
+        </div>
+
+        <div class="grid-3">
+          <div class="card">
+            <div class="card-icon">RAM</div>
+            <h3>Hybrid Hot RAM + AES-256-GCM Disk</h3>
+            <p>Strict per-tenant RAM limits. At 80% utilization, cold keys spill transparently to encrypted Warm Disk Slabs with domain-separated subkeys and live <code>QOR.REKEY</code> rotation.</p>
+          </div>
+          <div class="card">
+            <div class="card-icon">S3</div>
+            <h3>S3-FIFO + W-TinyLFU + Segcache</h3>
+            <p>O(1) S3-FIFO eviction (SOSP'23), 4 KiB W-TinyLFU 4-bit Count-Min Sketch (ACM TOS'17), and 1-second Segcache TTL buckets (NSDI'21) with background sweeping.</p>
+          </div>
+          <div class="card">
+            <div class="card-icon">ZT</div>
+            <h3>Zero-Trust Multi-Tenant RBAC</h3>
+            <p>Default-deny constant-time <code>AUTH</code>, per-tenant roles (<code>readonly</code>, <code>app</code>, <code>ops</code>, <code>admin</code>), key-prefix ACLs, IP lockout, TLS 1.3/mTLS, and hash-chained audit logs.</p>
+          </div>
+          <div class="card">
+            <div class="card-icon">SQL</div>
+            <h3>Secondary-Indexed SQL Engine</h3>
+            <p>Store JSON collections and run safe read-only <code>SELECT ... WHERE ... ORDER BY ... LIMIT</code> queries accelerated by in-memory <code>HashMap</code> and <code>BTreeMap</code> indexes.</p>
+          </div>
+          <div class="card">
+            <div class="card-icon">VEC</div>
+            <h3>Native AI / RAG Vector Search</h3>
+            <p>Pre-normalized <code>f32</code> embeddings (up to 4,096 dims) with SIMD-friendly cosine similarity Top-K search (<code>VEC.SET</code> / <code>VEC.SEARCH</code>) and JSON metadata — no external vector DB.</p>
+          </div>
+          <div class="card">
+            <div class="card-icon">HA</div>
+            <h3>Snapshots, WAL &amp; Replication</h3>
+            <p>Atomic LZ4 checksummed snapshots (<code>QOR.SAVE</code>), crash-safe WAL, Primary → Replica async WAL streaming, embedded <strong>QorKV Studio</strong> UI, and Prometheus <code>/metrics</code>.</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="queries">
+      <div class="container">
+        <div class="sec-head">
+          <div class="sec-eyebrow">One Engine · Every Primitive</div>
+          <h2>KV, SQL Document Query, Vector Search &amp; Rate Limiting</h2>
+          <p>Works directly with <code>redis-cli</code>, existing Redis clients, or QorKV's zero-dependency SDKs.</p>
+        </div>
+
+        <div class="tab-shell" data-tabs>
+          <div class="tab-bar">
+            <div class="tab-group">
+              <button type="button" class="tab-btn active" data-tab="q-sql">SQL Query</button>
+              <button type="button" class="tab-btn" data-tab="q-vec">Vector Search</button>
+              <button type="button" class="tab-btn" data-tab="q-rl">Rate Limiter</button>
+              <button type="button" class="tab-btn" data-tab="q-sec">Zero-Trust &amp; Rekey</button>
+            </div>
+            <button type="button" class="copy-btn" data-copy>Copy</button>
+          </div>
+          <div class="tab-panel active" id="q-sql"><pre># 1. Store JSON documents &amp; create in-memory secondary indexes
+QOR.DOC.PUT listings 101 '{"id":101,"city":"Istanbul","price":420,"title":"Studio Loft"}'
+QOR.DOC.PUT listings 102 '{"id":102,"city":"Istanbul","price":980,"title":"Penthouse"}'
+QOR.INDEX.CREATE listings city
+QOR.INDEX.CREATE listings price
+
+# 2. Query only the rows &amp; columns you need in &lt; 1ms
+QOR.QUERY "SELECT id, title, price FROM listings WHERE city = 'Istanbul' AND price &lt;= 500 ORDER BY price ASC LIMIT 20"
+# =&gt; [{"id":101,"title":"Studio Loft","price":420}]</pre></div>
+          <div class="tab-panel" id="q-vec"><pre># Store L2-normalized embeddings with JSON metadata (per tenant)
+VEC.SET rag_docs doc:1 "[0.98, 0.12, 0.04, 0.01]" '{"source":"manual.pdf","page":4}'
+VEC.SET rag_docs doc:2 "[0.91, 0.25, 0.08, 0.02]" '{"source":"faq.md","page":1}'
+VEC.SET rag_docs doc:3 "[0.01, 0.02, 0.99, 0.05]" '{"source":"other.txt"}'
+
+# Top-K cosine similarity search
+VEC.SEARCH rag_docs "[1.0, 0.1, 0.0, 0.0]" 2
+# =&gt; [{"id":"doc:1","score":0.999,"meta":{"source":"manual.pdf","page":4}}, ...]</pre></div>
+          <div class="tab-panel" id="q-rl"><pre># Atomic Sliding-Window Rate Limiter (zero Lua scripts required)
+# QOR.RATELIMIT &lt;key&gt; &lt;limit&gt; &lt;window_ms&gt;  -&gt;  [allowed (1|0), remaining, reset_ms]
+QOR.RATELIMIT api:ip:203.0.113.10 100 60000
+# =&gt; [1, 99, 60000]
+
+# Native O(1) Cache Epoch Invalidation &amp; Idempotency
+QOR.EPOCH.BUMP catalog
+QOR.IDEMPOTENT tx:98211 "processed" 3600</pre></div>
+          <div class="tab-panel" id="q-sec"><pre># Least-privilege multi-user RBAC authentication
+AUTH tenant_a:app_worker &lt;app-token&gt;
+
+# Live zero-downtime AES-256-GCM disk slab key rotation (admin only)
+QOR.REKEY &lt;new-64-char-hex-256bit-key&gt;
+
+# Verify cryptographic integrity of tamper-evident audit log
+QOR.AUDIT.VERIFY
+# =&gt; ["VALID", 42]</pre></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="benchmarks">
+      <div class="container">
+        <div class="sec-head">
+          <div class="sec-eyebrow">Verified Performance</div>
+          <h2>Measured on Real Linux Hardware</h2>
+          <p>Benchmarked on Linux (8 concurrent clients, <code>pipeline=32</code>, <code>TCP_NODELAY</code>, batched RESP flushing) and 100K hybrid AES-256-GCM spill workload.</p>
+        </div>
+
+        <div class="bench-grid">
+          <div class="card">
+            <h3 style="margin-bottom:18px;">Linux TCP Pipelined Throughput (200K Ops)</h3>
+            <div class="bar-row">
+              <div class="bar-top"><span>TCP Pipelined SET (8 clients, batch=32)</span><span>1,129,741 req/s</span></div>
+              <div class="bar-track"><div class="bar-fill" style="width:100%"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-top"><span>TCP Pipelined GET (8 clients, batch=32)</span><span>736,490 req/s</span></div>
+              <div class="bar-track"><div class="bar-fill" style="width:68%"></div></div>
+            </div>
+            <div class="bar-row">
+              <div class="bar-top"><span>Hybrid Engine GET (AES-256-GCM disk, 16 MiB limit)</span><span>328,419 ops/s</span></div>
+              <div class="bar-track"><div class="bar-fill green" style="width:45%"></div></div>
+            </div>
+            <p style="font-size:0.84rem;color:var(--muted);margin-top:16px;">
+              Batch RTT p50/p95/p99: <strong>331 µs / 498 µs / 616 µs</strong> (~10 µs/cmd) · Hot RAM saving: <strong>56%–66%</strong> vs uncompressed payload.
+            </p>
+          </div>
+
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr><th>Capability</th><th>QorKV</th><th>Redis / Valkey</th></tr>
+              </thead>
+              <tbody>
+                <tr><td>Memory-Safe Rust (<code>0 unsafe</code>)</td><td class="yes">Yes</td><td class="no">C</td></tr>
+                <tr><td>Hybrid RAM + AES-256-GCM Disk</td><td class="yes">Built-in</td><td class="no">Enterprise / Ext</td></tr>
+                <tr><td>Native Multi-Tenant RAM Quotas</td><td class="yes">Built-in</td><td class="no">No</td></tr>
+                <tr><td>SQL Document Query + Vector Search</td><td class="yes">Apache-2.0</td><td class="no">Modules / Paid</td></tr>
+                <tr><td>Hash-Chained Audit Log + Live Rekey</td><td class="yes">Built-in</td><td class="no">No</td></tr>
+                <tr><td>Embedded Web Studio UI</td><td class="yes">Built-in</td><td class="no">Separate App</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="install">
+      <div class="container">
+        <div class="sec-head">
+          <div class="sec-eyebrow">Deployment</div>
+          <h2>Runs Everywhere: Docker, Linux, macOS &amp; Windows</h2>
+          <p>Zero OpenSSL or CMake runtime dependencies. Deploy in seconds with Docker, native packages, or source.</p>
+        </div>
+
+        <div class="tab-shell" data-tabs>
+          <div class="tab-bar">
+            <div class="tab-group">
+              <button type="button" class="tab-btn active" data-tab="i-docker">Docker</button>
+              <button type="button" class="tab-btn" data-tab="i-apt">Ubuntu / Debian (apt)</button>
+              <button type="button" class="tab-btn" data-tab="i-rpm">RHEL / Rocky (dnf)</button>
+              <button type="button" class="tab-btn" data-tab="i-src">Build from Source</button>
+            </div>
+            <button type="button" class="copy-btn" data-copy>Copy</button>
+          </div>
+          <div class="tab-panel active" id="i-docker"><pre>docker run -d --name qorkv \
+  -p 127.0.0.1:6381:6381 \
+  -p 127.0.0.1:6382:6382 \
+  -p 127.0.0.1:9121:9121 \
+  -v qorkv_data:/qorkv/qorkv_data \
+  ghcr.io/qorkv/qorkv:latest</pre></div>
+          <div class="tab-panel" id="i-apt"><pre>wget https://github.com/qorkv/qorkv/releases/latest/download/qorkv_amd64.deb
+sudo apt-get install -y ./qorkv_amd64.deb
+sudo systemctl enable --now qorkv</pre></div>
+          <div class="tab-panel" id="i-rpm"><pre>sudo dnf install -y https://github.com/qorkv/qorkv/releases/latest/download/qorkv-x86_64.rpm
+sudo systemctl enable --now qorkv</pre></div>
+          <div class="tab-panel" id="i-src"><pre>git clone https://github.com/qorkv/qorkv.git
+cd qorkv
+make &amp;&amp; sudo make install
+qorkv-server --config /etc/qorkv/qorkv.toml</pre></div>
+        </div>
+      </div>
+    </section>
+
+    <section id="sdks">
+      <div class="container">
+        <div class="sec-head">
+          <div class="sec-eyebrow">Official Client Libraries</div>
+          <h2>Zero-Dependency SDKs for PHP/Laravel, Node/TS, Python &amp; Go</h2>
+          <p>Native TCP &amp; TLS 1.3/mTLS clients with pipelining, SQL query, vector search, and rate-limiting helpers.</p>
+        </div>
+
+        <div class="tab-shell" data-tabs>
+          <div class="tab-bar">
+            <div class="tab-group">
+              <button type="button" class="tab-btn active" data-tab="s-php">PHP / Laravel</button>
+              <button type="button" class="tab-btn" data-tab="s-node">Node.js / TS</button>
+              <button type="button" class="tab-btn" data-tab="s-py">Python</button>
+              <button type="button" class="tab-btn" data-tab="s-go">Go</button>
+            </div>
+            <button type="button" class="copy-btn" data-copy>Copy</button>
+          </div>
+          <div class="tab-panel active" id="s-php"><pre>use QorKV\Client\QorkvClient;
+
+$qor = new QorkvClient('127.0.0.1', 6381, 'tenant_a:app_worker', $token);
+$qor-&gt;set('cache:item:42', 'hello', 300);
+$rows = $qor-&gt;query("SELECT id, title FROM listings WHERE city = 'Istanbul' LIMIT 10");
+$hits = $qor-&gt;vecSearch('rag_docs', [1.0, 0.1, 0.0, 0.0], 5);</pre></div>
+          <div class="tab-panel" id="s-node"><pre>import { QorkvClient } from '@qorkv/client';
+
+const qor = new QorkvClient({ host: '127.0.0.1', port: 6381, tenantUser: 'tenant_a:app_worker', token });
+await qor.set('cache:item:42', 'hello', { ttlSeconds: 300 });
+const rows = await qor.query("SELECT id, title FROM listings WHERE city = 'Istanbul' LIMIT 10");
+const hits = await qor.vecSearch('rag_docs', [1.0, 0.1, 0.0, 0.0], 5);</pre></div>
+          <div class="tab-panel" id="s-py"><pre>from qorkv import QorkvClient
+
+with QorkvClient("127.0.0.1", 6381, "tenant_a:app_worker", token) as qor:
+    qor.set("cache:item:42", "hello", ttl_seconds=300)
+    hits = qor.vec_search("rag_docs", [1.0, 0.1, 0.0, 0.0], top_k=5)</pre></div>
+          <div class="tab-panel" id="s-go"><pre>c, _ := qorkv.Connect(qorkv.Options{
+    Addr: "127.0.0.1:6381", TenantUser: "tenant_a:app_worker", Token: token,
+})
+defer c.Close()
+_ = c.Set("cache:item:42", "hello", 300)
+val, _, _ := c.Get("cache:item:42")</pre></div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="container foot-row">
+      <div>
+        <strong>QorKV</strong> · Open Source under Apache License 2.0 · Created &amp; Sponsored by <strong>NLKSoft</strong>.
+      </div>
+      <div style="display:flex;gap:18px;">
+        <a href="https://github.com/qorkv/qorkv" target="_blank" rel="noopener noreferrer">GitHub</a>
+        <a href="https://github.com/qorkv/qorkv/blob/main/docs/ARCHITECTURE.md" target="_blank" rel="noopener noreferrer">Architecture</a>
+        <a href="https://github.com/qorkv/qorkv/blob/main/SECURITY.md" target="_blank" rel="noopener noreferrer">Security</a>
+      </div>
+    </div>
+  </footer>
+
+  <script>
+    document.querySelectorAll('[data-tabs]').forEach((shell) => {
+      const btns = shell.querySelectorAll('.tab-btn');
+      const panels = shell.querySelectorAll('.tab-panel');
+      btns.forEach((btn) => {
+        btn.addEventListener('click', () => {
+          const target = btn.getAttribute('data-tab');
+          btns.forEach((b) => b.classList.toggle('active', b === btn));
+          panels.forEach((p) => p.classList.toggle('active', p.id === target));
+        });
+      });
+      const copyBtn = shell.querySelector('[data-copy]');
+      if (copyBtn) {
+        copyBtn.addEventListener('click', async () => {
+          const active = shell.querySelector('.tab-panel.active pre');
+          if (!active) return;
+          try {
+            await navigator.clipboard.writeText(active.textContent);
+            copyBtn.textContent = 'Copied!';
+            setTimeout(() => (copyBtn.textContent = 'Copy'), 1400);
+          } catch {}
+        });
+      }
+    });
+  </script>
+</body>
+</html>
