@@ -1,0 +1,36 @@
+replicaCount: 1
+
+image:
+  repository: ghcr.io/qorkv/qorkv
+  tag: "1.3.1"
+  pullPolicy: IfNotPresent
+
+service:
+  type: ClusterIP
+  respPort: 6381
+  binaryPort: 6382
+  studioPort: 9121
+
+persistence:
+  enabled: true
+  size: 10Gi
+  storageClassName: ""
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 64Mi
+  limits:
+    cpu: 2000m
+    memory: 1Gi
+
+metrics:
+  serviceMonitor:
+    enabled: false
+    interval: 15s
+
+config:
+  enableWal: true
+  ramLimitBytes: 268435456
+  diskLimitBytes: 4294967296
+  encryptAtRest: true

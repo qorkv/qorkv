@@ -1,0 +1,13 @@
+# Ultra-small static musl build (< 6 MB final scratch image, zero glibc dependency)
+FROM rust:1.85-alpine AS builder
+RUN apk add --no-cache musl-dev
+WORKDIR /src
+COPY . .
+RUN cargo build --release --bin qorkv-server && strip target/release/qorkv-server
+
+FROM scratch
+COPY --from=builder /src/target/release/qorkv-server /qorkv-server
+USER 10001:10001
+EXPOSE 6381 6382 9121
+ENTRYPOINT ["/qorkv-server"]
+CMD ["--config", "/etc/qorkv/qorkv.toml"]

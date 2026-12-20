@@ -1,0 +1,20 @@
+#!/bin/sh
+# PROVIDE: qorkv
+# REQUIRE: NETWORKING SERVERS
+# KEYWORD: shutdown
+
+. /etc/rc.subr
+
+name="qorkv"
+rcvar="qorkv_enable"
+load_rc_config $name
+
+: ${qorkv_enable:="NO"}
+: ${qorkv_config:="/usr/local/etc/qorkv.toml"}
+: ${qorkv_user:="qorkv"}
+
+pidfile="/var/run/${name}.pid"
+command="/usr/sbin/daemon"
+command_args="-P ${pidfile} -r -f /usr/local/bin/qorkv-server --config ${qorkv_config}"
+
+run_rc_command "$1"

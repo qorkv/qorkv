@@ -536,7 +536,7 @@ dependencies = [
 
 [[package]]
 name = "qorkv-bench"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "clap",
  "qorkv-core",
@@ -547,7 +547,7 @@ dependencies = [
 
 [[package]]
 name = "qorkv-core"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "aes-gcm",
  "hashbrown 0.15.5",
@@ -564,7 +564,7 @@ dependencies = [
 
 [[package]]
 name = "qorkv-proto"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "bytes",
  "rmp-serde",
@@ -574,7 +574,7 @@ dependencies = [
 
 [[package]]
 name = "qorkv-server"
-version = "1.3.0"
+version = "1.3.1"
 dependencies = [
  "bytes",
  "clap",

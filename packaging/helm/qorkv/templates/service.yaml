@@ -1,0 +1,21 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-qorkv
+  labels:
+    app.kubernetes.io/name: qorkv
+spec:
+  type: {{ .Values.service.type }}
+  selector:
+    app.kubernetes.io/name: qorkv
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: resp
+      port: {{ .Values.service.respPort }}
+      targetPort: resp
+    - name: binary
+      port: {{ .Values.service.binaryPort }}
+      targetPort: binary
+    - name: studio
+      port: {{ .Values.service.studioPort }}
+      targetPort: studio
