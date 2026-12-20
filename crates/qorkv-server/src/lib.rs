@@ -190,8 +190,8 @@ async fn handle_resp_client<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let mut buf = BytesMut::with_capacity(8192);
-    let mut write_buf = BytesMut::with_capacity(8192);
+    let mut buf = BytesMut::with_capacity(65_536);
+    let mut write_buf = BytesMut::with_capacity(65_536);
     let mut authed: Option<AuthPrincipal> = None;
     let mut tx_queue: Option<(Vec<Command>, usize)> = None;
 
@@ -418,8 +418,8 @@ async fn handle_binary_client<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin,
 {
-    let mut buf = BytesMut::with_capacity(8192);
-    let mut write_buf = BytesMut::with_capacity(8192);
+    let mut buf = BytesMut::with_capacity(65_536);
+    let mut write_buf = BytesMut::with_capacity(65_536);
     let mut authed: Option<AuthPrincipal> = None;
 
     loop {

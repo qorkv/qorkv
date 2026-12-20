@@ -27,6 +27,7 @@ final class QorkvClient
         private readonly ?string $clientCertFile = null,
         private readonly ?string $clientKeyFile = null,
         private readonly float $timeoutSeconds = 2.0,
+        private readonly bool $persistent = false,
     ) {}
 
     public function connect(): self
@@ -57,12 +58,13 @@ final class QorkvClient
         $context = stream_context_create($contextOptions);
         $errno = 0;
         $errstr = '';
+        $flags = STREAM_CLIENT_CONNECT | ($this->persistent ? STREAM_CLIENT_PERSISTENT : 0);
         $socket = @stream_socket_client(
             sprintf('%s://%s:%d', $scheme, $this->host, $this->port),
             $errno,
             $errstr,
             $this->timeoutSeconds,
-            STREAM_CLIENT_CONNECT,
+            $flags,
             $context
         );
 
@@ -89,6 +91,52 @@ final class QorkvClient
     public function ping(?string $message = null): string
     {
         return (string) $this->command($message !== null ? ['PING', $message] : ['PING']);
+    }
+
+    /**
+     * Fetches multiple keys in a single MGET round-trip, keyed by input key name.
+     * @param list<string> $keys
+     * @return array<string, string|null>
+     */
+    public function mGet(array $keys): array
+    {
+        if ($keys === []) {
+            return [];
+        }
+        /** @var list<string|null> $vals */
+        $vals = (array) $this->command(array_merge(['MGET'], array_values($keys)));
+        $out = [];
+        foreach (array_values($keys) as $i => $k) {
+            $out[$k] = isset($vals[$i]) ? (string) $vals[$i] : null;
+        }
+        return $out;
+    }
+
+    /**
+     * Writes multiple key/value pairs in a single pipelined TCP/TLS flush.
+     * @param array<string, string> $values
+     */
+    public function mSet(array $values, ?int $ttlSeconds = null): bool
+    {
+        if ($values === []) {
+            return true;
+        }
+        $cmds = [];
+        foreach ($values as $k => $v) {
+            $cmd = ['SET', (string) $k, (string) $v];
+            if ($ttlSeconds !== null && $ttlSeconds > 0) {
+                $cmd[] = 'EX';
+                $cmd[] = (string) $ttlSeconds;
+            }
+            $cmds[] = $cmd;
+        }
+        $replies = $this->pipeline($cmds);
+        foreach ($replies as $r) {
+            if ($r !== 'OK') {
+                return false;
+            }
+        }
+        return true;
     }
 
     public function get(string $key): ?string
