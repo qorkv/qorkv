@@ -213,4 +213,4 @@ Licensed under the [Apache License 2.0](LICENSE).
 
 ---
 
-*Created & Sponsored by **NLKSoft**.*
+*Created & Sponsored by **[nlksoft™](https://nlksoft.com)**.*
