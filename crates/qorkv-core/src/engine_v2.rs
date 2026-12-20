@@ -42,6 +42,10 @@ impl QorkvEngine {
         score: f64,
         member: &str,
     ) -> Result<u64, CoreError> {
+        self.ensure_writable()?;
+        if !score.is_finite() {
+            return Err(CoreError::Codec("ZADD score must be finite".to_string()));
+        }
         self.auth.check_rate_limit(tenant)?;
         let rt = self.tenant_rt(tenant)?;
         rt.ops_total.fetch_add(1, Ordering::Relaxed);
@@ -147,6 +151,7 @@ impl QorkvEngine {
     }
 
     pub fn zrem(&self, tenant: TenantId, key: &str, member: &str) -> Result<u64, CoreError> {
+        self.ensure_writable()?;
         self.auth.check_rate_limit(tenant)?;
         let rt = self.tenant_rt(tenant)?;
         let idx = self.shard_index(tenant, key);
@@ -173,6 +178,7 @@ impl QorkvEngine {
 
     /// Built-in Bloom Filter BF.ADD (creates filter automatically with 10k capacity, 1% FP).
     pub fn bf_add(&self, tenant: TenantId, key: &str, item: &[u8]) -> Result<bool, CoreError> {
+        self.ensure_writable()?;
         self.auth.check_rate_limit(tenant)?;
         let rt = self.tenant_rt(tenant)?;
         rt.ops_total.fetch_add(1, Ordering::Relaxed);
@@ -252,6 +258,7 @@ impl QorkvEngine {
         id: &str,
         json_bytes: &[u8],
     ) -> Result<bool, CoreError> {
+        self.ensure_writable()?;
         self.auth.check_rate_limit(tenant)?;
         let rt = self.tenant_rt(tenant)?;
         rt.ops_total.fetch_add(1, Ordering::Relaxed);
@@ -263,6 +270,7 @@ impl QorkvEngine {
     }
 
     pub fn doc_del(&self, tenant: TenantId, collection: &str, id: &str) -> Result<bool, CoreError> {
+        self.ensure_writable()?;
         self.auth.check_rate_limit(tenant)?;
         let rt = self.tenant_rt(tenant)?;
         rt.ops_total.fetch_add(1, Ordering::Relaxed);
@@ -279,6 +287,7 @@ impl QorkvEngine {
         collection: &str,
         field: &str,
     ) -> Result<usize, CoreError> {
+        self.ensure_writable()?;
         self.auth.check_rate_limit(tenant)?;
         let rt = self.tenant_rt(tenant)?;
         rt.ops_total.fetch_add(1, Ordering::Relaxed);
@@ -326,6 +335,7 @@ impl QorkvEngine {
         raw_vector: &str,
         meta_json: Option<&[u8]>,
     ) -> Result<bool, CoreError> {
+        self.ensure_writable()?;
         self.auth.check_rate_limit(tenant)?;
         let rt = self.tenant_rt(tenant)?;
         rt.ops_total.fetch_add(1, Ordering::Relaxed);
@@ -338,6 +348,7 @@ impl QorkvEngine {
     }
 
     pub fn vec_del(&self, tenant: TenantId, index: &str, id: &str) -> Result<bool, CoreError> {
+        self.ensure_writable()?;
         self.auth.check_rate_limit(tenant)?;
         let rt = self.tenant_rt(tenant)?;
         rt.ops_total.fetch_add(1, Ordering::Relaxed);
@@ -551,6 +562,38 @@ impl QorkvEngine {
             top_hot_keys: snap.top_hot_keys,
             big_keys: snap.big_keys,
         })
+    }
+
+    /// Renders tenant-scoped Prometheus metrics (prevents cross-tenant enumeration via QOR.METRICS).
+    pub fn prometheus_metrics_for_tenant(&self, tenant: TenantId) -> String {
+        let mut out = String::from(
+            "# HELP qorkv_tenant_ram_bytes Current hot RAM used by tenant\n\
+             # TYPE qorkv_tenant_ram_bytes gauge\n\
+             # HELP qorkv_tenant_disk_bytes Current warm disk slab bytes used by tenant\n\
+             # TYPE qorkv_tenant_disk_bytes gauge\n\
+             # HELP qorkv_tenant_keys Total live keys per tenant\n\
+             # TYPE qorkv_tenant_keys gauge\n\
+             # HELP qorkv_tenant_ops_total Total operations processed per tenant\n\
+             # TYPE qorkv_tenant_ops_total counter\n",
+        );
+        if let Some(rt) = self.tenants.get(&tenant) {
+            let name = rt
+                .name
+                .replace('\\', "\\\\")
+                .replace('"', "\\\"")
+                .replace('\n', "");
+            out.push_str(&format!(
+                "qorkv_tenant_ram_bytes{{tenant=\"{name}\"}} {}\n\
+                 qorkv_tenant_disk_bytes{{tenant=\"{name}\"}} {}\n\
+                 qorkv_tenant_keys{{tenant=\"{name}\"}} {}\n\
+                 qorkv_tenant_ops_total{{tenant=\"{name}\"}} {}\n",
+                rt.ram_bytes.load(Ordering::Relaxed),
+                rt.disk_bytes.load(Ordering::Relaxed),
+                rt.keys.load(Ordering::Relaxed),
+                rt.ops_total.load(Ordering::Relaxed),
+            ));
+        }
+        out
     }
 
     /// Renders Prometheus text exposition metrics across all configured tenants.

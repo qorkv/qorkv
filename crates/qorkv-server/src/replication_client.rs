@@ -116,7 +116,18 @@ async fn run_sync_session(
                 .trim()
                 .strip_prefix('$')
                 .and_then(|s| s.parse::<usize>().ok())
-                .unwrap_or(0);
+                .ok_or_else(|| {
+                    std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "malformed replication bulk frame",
+                    )
+                })?;
+            if bulk_len > qorkv_proto::DEFAULT_MAX_FRAME_BYTES {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "replication frame exceeds max allowed size",
+                ));
+            }
             let mut payload = vec![0u8; bulk_len + 2]; // +2 for trailing CRLF
             reader.read_exact(&mut payload).await?;
             if let Ok(ev) = rmp_serde::from_slice::<ReplEvent>(&payload[..bulk_len]) {

@@ -22,6 +22,16 @@ pub enum WalOp {
     },
 }
 
+impl WalOp {
+    pub fn tenant_id(&self) -> u32 {
+        match self {
+            WalOp::Set { tenant_id, .. }
+            | WalOp::Del { tenant_id, .. }
+            | WalOp::FlushTenant { tenant_id } => *tenant_id,
+        }
+    }
+}
+
 /// Crash-safe append-only Write-Ahead Log framed with [4B len][4B checksum][MessagePack payload].
 pub struct WriteAheadLog {
     path: PathBuf,

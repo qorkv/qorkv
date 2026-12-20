@@ -210,6 +210,9 @@ func (c *Client) readReply() (any, error) {
 		if err != nil {
 			return nil, err
 		}
+		if count < 0 {
+			return nil, nil
+		}
 		out := make([]any, 0, count)
 		for i := 0; i < count; i++ {
 			item, err := c.readReply()

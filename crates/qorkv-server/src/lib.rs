@@ -250,10 +250,21 @@ where
                             }
                         },
                         other if tx_queue.is_some() => {
-                            if let Some(q) = tx_queue.as_mut() {
-                                q.push(other);
+                            if matches!(other, Command::Auth { .. }) {
+                                Reply::Error("ERR AUTH is not allowed inside MULTI".to_string())
+                            } else if let Some(q) = tx_queue.as_mut() {
+                                if q.len() >= 1024 {
+                                    Reply::Error(
+                                        "ERR MULTI transaction queue limit exceeded (max 1024)"
+                                            .to_string(),
+                                    )
+                                } else {
+                                    q.push(other);
+                                    Reply::Simple("QUEUED".to_string())
+                                }
+                            } else {
+                                Reply::Error("ERR transaction state error".to_string())
                             }
-                            Reply::Simple("QUEUED".to_string())
                         }
                         Command::Auth { tenant, token } => {
                             if guard.is_locked(peer_ip) {
@@ -744,7 +755,7 @@ fn execute_command_with_broker(
                         engine.audit_record(tid.0, &principal.username, "QOR.REPL.PULL", "NOPERM");
                         return err;
                     }
-                    let (new_offset, events) = engine.repl_pull(offset, limit);
+                    let (new_offset, events) = engine.repl_pull_for_tenant(tid, offset, limit);
                     let mut out = Vec::with_capacity(events.len() + 1);
                     out.push(Reply::Integer(new_offset as i64));
                     for ev in events {
@@ -916,7 +927,7 @@ fn execute_command_with_broker(
                     if let Some(err) = check_rbac(principal, Permission::Read, &[]) {
                         return err;
                     }
-                    Reply::Bulk(engine.prometheus_metrics().into_bytes())
+                    Reply::Bulk(engine.prometheus_metrics_for_tenant(tid).into_bytes())
                 }
                 Command::QorHotKeys { top_n } => {
                     if let Some(err) = check_rbac(principal, Permission::Read, &[]) {
@@ -926,8 +937,10 @@ fn execute_command_with_broker(
                         Ok(snap) => {
                             let mut out = Vec::new();
                             for (k, c) in snap.top_hot_keys {
-                                out.push(Reply::Bulk(k.into_bytes()));
-                                out.push(Reply::Integer(c as i64));
+                                if principal.can_access_key(&k) {
+                                    out.push(Reply::Bulk(k.into_bytes()));
+                                    out.push(Reply::Integer(c as i64));
+                                }
                             }
                             Reply::Array(out)
                         }

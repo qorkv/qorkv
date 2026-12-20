@@ -30,6 +30,9 @@ impl PubSubBroker {
 
     pub fn subscribe(&self, tenant: TenantId, channel: &str) -> broadcast::Receiver<PubSubMessage> {
         let mut map = self.channels.lock().unwrap_or_else(|e| e.into_inner());
+        if map.len() > 256 {
+            map.retain(|_, tx| tx.receiver_count() > 0);
+        }
         let tx = map
             .entry((tenant, channel.to_string()))
             .or_insert_with(|| broadcast::channel(256).0);

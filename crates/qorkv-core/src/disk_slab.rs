@@ -3,6 +3,7 @@ use crate::CoreError;
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
 use rand::RngCore;
+use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::PathBuf;
@@ -20,31 +21,17 @@ impl Drop for ZeroizingKey {
     }
 }
 
-/// Derives a domain-separated 256-bit subkey per `(tenant_id, file_id)` to isolate
-/// slab encryption generations and bound NIST SP 800-38D AES-GCM nonce wear-out.
+/// Derives a cryptographically domain-separated 256-bit subkey per `(tenant_id, file_id)`
+/// using SHA-256 to isolate slab encryption generations and bound AES-GCM nonce wear-out.
 fn derive_slab_subkey(master: &[u8; 32], tenant_id: u32, file_id: u32) -> ZeroizingKey {
+    let mut hasher = Sha256::new();
+    hasher.update(b"qorkv-slab-kdf-v2");
+    hasher.update(tenant_id.to_be_bytes());
+    hasher.update(file_id.to_be_bytes());
+    hasher.update(master);
+    let digest = hasher.finalize();
     let mut out = [0u8; 32];
-    let mut ctx = Vec::with_capacity(48);
-    ctx.extend_from_slice(b"qorkv-slab-kdf-v1");
-    ctx.extend_from_slice(&tenant_id.to_be_bytes());
-    ctx.extend_from_slice(&file_id.to_be_bytes());
-    ctx.extend_from_slice(master);
-
-    for chunk_idx in 0..4usize {
-        let mut h: u64 =
-            0xcbf2_9ce4_8422_2325 ^ ((chunk_idx as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-        for &b in &ctx {
-            h ^= b as u64;
-            h = h.wrapping_mul(0x0000_0100_0000_01b3);
-        }
-        // Extra diffusion rounds
-        h ^= h >> 30;
-        h = h.wrapping_mul(0xbf58_476d_1ce4_e5b9);
-        h ^= h >> 27;
-        h = h.wrapping_mul(0x94d0_49bb_1331_11eb);
-        h ^= h >> 31;
-        out[chunk_idx * 8..(chunk_idx + 1) * 8].copy_from_slice(&h.to_be_bytes());
-    }
+    out.copy_from_slice(&digest);
     ZeroizingKey(out)
 }
 
@@ -153,6 +140,11 @@ impl WarmDiskSlab {
                 .state
                 .lock()
                 .map_err(|_| CoreError::Io(std::io::Error::other("disk slab mutex poisoned")))?;
+            if ptr.file_id != guard.file_id {
+                return Err(CoreError::Io(std::io::Error::other(
+                    "stale disk slab pointer (generation mismatch)",
+                )));
+            }
             guard.file.seek(SeekFrom::Start(ptr.offset))?;
             guard.file.read_exact(&mut raw)?;
             if ptr.encrypted {
@@ -261,6 +253,7 @@ impl WarmDiskSlab {
             });
         }
 
+        new_file.sync_all()?;
         let old_path = self.dir.join(format!(
             "tenant_{}_slab_{}.qorkv",
             self.tenant_id, old_file_id
@@ -350,6 +343,7 @@ impl WarmDiskSlab {
             });
         }
 
+        new_file.sync_all()?;
         let old_path = self.dir.join(format!(
             "tenant_{}_slab_{}.qorkv",
             self.tenant_id, old_file_id

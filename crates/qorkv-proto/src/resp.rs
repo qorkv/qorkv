@@ -90,18 +90,22 @@ pub fn encode_reply(reply: &Reply) -> Vec<u8> {
     out
 }
 
+fn sanitize_resp_line(s: &str) -> String {
+    s.replace(['\r', '\n'], " ")
+}
+
 /// Zero-allocation pipelined encoder that appends directly into a reusable `BytesMut` buffer.
 pub fn encode_reply_bytes(reply: &Reply, out: &mut BytesMut) {
     use bytes::BufMut;
     match reply {
         Reply::Simple(s) => {
             out.put_u8(b'+');
-            out.put_slice(s.as_bytes());
+            out.put_slice(sanitize_resp_line(s).as_bytes());
             out.put_slice(b"\r\n");
         }
         Reply::Error(e) => {
             out.put_u8(b'-');
-            out.put_slice(e.as_bytes());
+            out.put_slice(sanitize_resp_line(e).as_bytes());
             out.put_slice(b"\r\n");
         }
         Reply::Integer(n) => {
@@ -134,12 +138,12 @@ fn encode_reply_into(reply: &Reply, out: &mut Vec<u8>) {
     match reply {
         Reply::Simple(s) => {
             out.push(b'+');
-            out.extend_from_slice(s.as_bytes());
+            out.extend_from_slice(sanitize_resp_line(s).as_bytes());
             out.extend_from_slice(b"\r\n");
         }
         Reply::Error(e) => {
             out.push(b'-');
-            out.extend_from_slice(e.as_bytes());
+            out.extend_from_slice(sanitize_resp_line(e).as_bytes());
             out.extend_from_slice(b"\r\n");
         }
         Reply::Integer(n) => {

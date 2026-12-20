@@ -11,6 +11,7 @@ use tokio::net::TcpListener;
 #[derive(Parser, Debug)]
 #[command(
     name = "qorkv-server",
+    version,
     about = "QorKV Low-RAM Hybrid Zero-Trust In-Memory Server"
 )]
 struct Cli {
@@ -104,8 +105,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     println!(
-        "QorKV v1.0 ({}, {}) listening — RESP: {} | Native Binary: {} | Studio UI: http://{}/studio | Metrics: http://{}/metrics",
-        role_label, tls_mode, cfg.resp_bind, cfg.binary_bind, cfg.metrics_bind, cfg.metrics_bind
+        "QorKV v{} ({}, {}) listening — RESP: {} | Native Binary: {} | Studio UI: http://{}/studio | Metrics: http://{}/metrics",
+        env!("CARGO_PKG_VERSION"), role_label, tls_mode, cfg.resp_bind, cfg.binary_bind, cfg.metrics_bind, cfg.metrics_bind
     );
 
     // Background Segcache O(expired_buckets) TTL sweeper (runs every 5s across all tenants)

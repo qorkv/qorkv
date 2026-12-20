@@ -11,7 +11,7 @@ struct OrderedNum(i64);
 
 impl OrderedNum {
     fn from_f64(v: f64) -> Option<Self> {
-        if !v.is_finite() {
+        if !v.is_finite() || v.abs() > 9_000_000_000_000.0 {
             return None;
         }
         Some(Self((v * 1_000_000.0).round() as i64))
@@ -391,6 +391,11 @@ fn cmp_json_values(a: Option<&Value>, b: Option<&Value>) -> std::cmp::Ordering {
 
 /// Tokenizes a read-only SQL SELECT statement while preserving single-quoted string literals.
 fn tokenize_sql(sql: &str) -> Result<Vec<String>, CoreError> {
+    if sql.len() > 16 * 1024 {
+        return Err(CoreError::Codec(
+            "SQL query exceeds 16 KiB limit".to_string(),
+        ));
+    }
     if sql.contains(';') {
         return Err(CoreError::Codec(
             "only single SELECT queries are allowed (no semicolons)".to_string(),

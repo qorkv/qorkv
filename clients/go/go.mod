@@ -1,3 +1,3 @@
-module github.com/snowsoft/nlkv/clients/go
+module github.com/qorkv/qorkv/clients/go
 
 go 1.21

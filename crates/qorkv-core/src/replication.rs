@@ -35,13 +35,14 @@ impl ReplicationLog {
     }
 
     pub fn append(&self, op: WalOp) -> u64 {
+        let Ok(mut guard) = self.entries.lock() else {
+            return self.next_seq.load(Ordering::SeqCst);
+        };
         let seq = self.next_seq.fetch_add(1, Ordering::SeqCst) + 1;
-        if let Ok(mut guard) = self.entries.lock() {
-            if guard.len() >= self.capacity {
-                guard.pop_front();
-            }
-            guard.push_back(ReplEvent { seq, op });
+        if guard.len() >= self.capacity {
+            guard.pop_front();
         }
+        guard.push_back(ReplEvent { seq, op });
         seq
     }
 
@@ -51,6 +52,20 @@ impl ReplicationLog {
 
     pub fn backlog_len(&self) -> usize {
         self.entries.lock().map(|g| g.len()).unwrap_or(0)
+    }
+
+    /// Returns up to `limit` replication events strictly after `offset` for a specific tenant only.
+    pub fn since_for_tenant(&self, tenant_id: u32, offset: u64, limit: usize) -> Vec<ReplEvent> {
+        let cap = limit.clamp(1, 2000);
+        let Ok(guard) = self.entries.lock() else {
+            return Vec::new();
+        };
+        guard
+            .iter()
+            .filter(|e| e.seq > offset && e.op.tenant_id() == tenant_id)
+            .take(cap)
+            .cloned()
+            .collect()
     }
 
     /// Returns up to `limit` replication events strictly after `offset`.

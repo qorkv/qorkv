@@ -1,0 +1,9 @@
+target/
+.git/
+qorkv_data/
+website/
+__pycache__/
+*.pyc
+*.qorkv
+*.wal
+*.qks

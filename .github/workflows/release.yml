@@ -72,6 +72,10 @@ jobs:
           cargo install cargo-deb cargo-generate-rpm --locked
           cargo deb -p qorkv-server --target ${{ matrix.target }} --no-build --output dist/
           cargo generate-rpm -p crates/qorkv-server --target ${{ matrix.target }} -o dist/
+          if [ "${{ matrix.target }}" = "x86_64-unknown-linux-gnu" ]; then
+            cp dist/*.deb dist/qorkv_amd64.deb 2>/dev/null || true
+            cp dist/*.rpm dist/qorkv-x86_64.rpm 2>/dev/null || true
+          fi
 
       - uses: actions/upload-artifact@v4
         with:
@@ -145,8 +149,8 @@ jobs:
           path: artifacts
           merge-multiple: true
 
-      - name: Install dpkg-dev and createrepo-c
-        run: sudo apt-get update && sudo apt-get install -y dpkg-dev createrepo-c gnupg
+      - name: Install dpkg-dev, apt-utils and createrepo-c
+        run: sudo apt-get update && sudo apt-get install -y dpkg-dev apt-utils createrepo-c gnupg
 
       - name: Build APT and YUM/DNF repository indexes
         run: |
@@ -154,17 +158,15 @@ jobs:
           cp artifacts/*.deb site/apt/pool/main/ 2>/dev/null || true
           cp artifacts/*.rpm site/rpm/ 2>/dev/null || true
 
-          # APT index
-          (cd site/apt && dpkg-scanpackages --multiversion pool/main > Packages && gzip -k -f Packages)
-          cat <<'EOF' > site/apt/Release
-          Origin: QorKV
-          Label: QorKV Official APT Repository
-          Suite: stable
-          Codename: stable
-          Architectures: amd64 arm64
-          Components: main
-          Description: Official APT repository for QorKV
-          EOF
+          # APT index with valid SHA256 checksums
+          (cd site/apt && dpkg-scanpackages --multiversion pool/main > Packages && gzip -k -f Packages && apt-ftparchive \
+            -o APT::FTPArchive::Release::Origin="QorKV" \
+            -o APT::FTPArchive::Release::Label="QorKV Official APT Repository" \
+            -o APT::FTPArchive::Release::Suite="stable" \
+            -o APT::FTPArchive::Release::Codename="stable" \
+            -o APT::FTPArchive::Release::Architectures="amd64 arm64" \
+            -o APT::FTPArchive::Release::Components="main" \
+            release . > Release)
 
           # YUM/DNF index
           createrepo_c site/rpm

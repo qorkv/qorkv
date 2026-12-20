@@ -19,6 +19,10 @@ impl SlidingWindowRateLimiter {
     ) -> (bool, u64, u64) {
         let win = window_ms.max(1);
         let cutoff = now_ms.saturating_sub(win);
+        if self.windows.len() > 4096 {
+            self.windows
+                .retain(|_, v| v.back().map(|&ts| ts > cutoff).unwrap_or(false));
+        }
         let q = self.windows.entry(Box::from(key)).or_default();
 
         while let Some(&ts) = q.front() {

@@ -2,7 +2,7 @@
 
 declare(strict_types=1);
 
-namespace Qorkv\Client;
+namespace QorKV\Client;
 
 use RuntimeException;
 
@@ -402,8 +402,11 @@ final class QorkvClient
                 $this->readExact(2); // trailing CRLF
                 return $data;
             })(),
-            '*' => (function () use ($body): array {
+            '*' => (function () use ($body): ?array {
                 $count = (int) $body;
+                if ($count < 0) {
+                    return null;
+                }
                 $items = [];
                 for ($i = 0; $i < $count; $i++) {
                     $items[] = $this->readReply();

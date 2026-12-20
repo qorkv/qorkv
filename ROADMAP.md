@@ -20,7 +20,7 @@
 - Mandatory TLS 1.3 / mTLS (`rustls`) + fine-grained per-token namespace ACLs (`readonly`, `cache`, `lock`, `sec`)
 - W-TinyLFU / S3-FIFO eviction policy + Zstd trained dictionary compression for repetitive JSON payloads
 - Pub/Sub (`PUBLISH`/`SUBSCRIBE`) + RESP3 Client-Side Caching invalidation push
-- Apache Parquet cold archive export (`NLK.EXPORT.PARQUET`)
+- Apache Parquet cold archive export (`QOR.EXPORT.PARQUET`)
 
 ## v1.0 (Long-Term)
 - Primary–Replica WAL streaming replication + Raft metadata failover

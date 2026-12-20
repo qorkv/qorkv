@@ -9,7 +9,7 @@ repository = "https://github.com/qorkv/qorkv"
 
 [package.metadata.deb]
 name = "qorkv"
-maintainer = "Snowsoft Open Source <opensource@snowsoft.dev>"
+maintainer = "nlksoft <opensource@qorkv.com>"
 section = "database"
 priority = "optional"
 depends = "$auto"

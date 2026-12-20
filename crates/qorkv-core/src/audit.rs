@@ -1,5 +1,6 @@
 use crate::CoreError;
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Write};
 use std::path::PathBuf;
@@ -30,7 +31,7 @@ impl AuditLog {
         let path = dir.join("qorkv_audit.jsonl");
 
         // Recover last hash if log already exists
-        let mut last_hash = "0000000000000000".to_string();
+        let mut last_hash = "0".repeat(64);
         if let Ok(existing) = File::open(&path) {
             for line in BufReader::new(existing).lines().map_while(Result::ok) {
                 if let Ok(ev) = serde_json::from_str::<AuditEvent>(&line) {
@@ -78,19 +79,25 @@ impl AuditLog {
 
         let line = serde_json::to_string(&ev).map_err(|e| CoreError::Codec(e.to_string()))?;
         writeln!(guard.0, "{line}")?;
+        guard.0.flush()?;
         guard.1 = entry_hash;
         Ok(())
     }
 
-    /// Verifies the cryptographic integrity of every line in the audit log.
+    /// Verifies the SHA-256 cryptographic integrity of every line in the audit log.
     pub fn verify_chain(&self) -> Result<(bool, usize), CoreError> {
+        // Hold state lock during verification to prevent concurrent partial-line reads
+        let _guard = self
+            .state
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("audit mutex poisoned")))?;
         let file = match File::open(&self.path) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok((true, 0)),
             Err(e) => return Err(CoreError::Io(e)),
         };
 
-        let mut expected_prev = "0000000000000000".to_string();
+        let mut expected_prev = "0".repeat(64);
         let mut count = 0usize;
 
         for line in BufReader::new(file).lines() {
@@ -131,17 +138,15 @@ fn compute_chain_hash(
     outcome: &str,
     prev_hash: &str,
 ) -> String {
-    let input = format!("{ts_ms}|{tenant_id}|{username}|{action}|{outcome}|{prev_hash}");
-    let mut h1: u64 = 0xcbf2_9ce4_8422_2325;
-    let mut h2: u64 = 0x8422_2325_cbf2_9ce4;
-    for &b in input.as_bytes() {
-        h1 ^= b as u64;
-        h1 = h1.wrapping_mul(0x0000_0100_0000_01b3);
-        h2 = h2.wrapping_mul(31).wrapping_add(b as u64 + 17);
+    // Canonical JSON encoding prevents delimiter-ambiguity spoofing
+    let canonical =
+        serde_json::json!([ts_ms, tenant_id, username, action, outcome, prev_hash]).to_string();
+    let digest = Sha256::digest(canonical.as_bytes());
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        hex.push_str(&format!("{b:02x}"));
     }
-    h1 ^= h1 >> 30;
-    h1 = h1.wrapping_mul(0xbf58_476d_1ce4_e5b9);
-    format!("{h1:016x}{h2:016x}")
+    hex
 }
 
 #[cfg(test)]

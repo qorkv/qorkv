@@ -38,6 +38,8 @@ pub enum CoreError {
     QuotaExceeded,
     #[error("rate limit exceeded for tenant")]
     RateLimited,
+    #[error("READONLY You can't write against a read only replica.")]
+    ReadOnly,
     #[error("unauthorized: {0}")]
     Unauthorized(String),
 }

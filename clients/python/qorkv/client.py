@@ -52,7 +52,11 @@ class QorkvClient:
         self._sock = sock
         self._rfile = sock.makefile("rb")
         if self.token is not None:
-            self.auth(self.tenant_user, self.token)
+            try:
+                self.auth(self.tenant_user, self.token)
+            except Exception:
+                self.close()
+                raise
         return self
 
     def auth(self, tenant_user: Optional[str], token: str) -> str:
@@ -194,9 +198,14 @@ class QorkvClient:
             if length < 0:
                 return None
             data = self._rfile.read(length)
+            if len(data) < length:
+                self.close()
+                raise QorkvError("Unexpected EOF reading bulk string")
             self._rfile.read(2)  # CRLF
             return data.decode("utf-8", errors="replace")
         if prefix == b"*":
             count = int(body)
+            if count < 0:
+                return None
             return [self._read_reply() for _ in range(count)]
         raise QorkvError(f"Unknown RESP prefix: {prefix!r}")

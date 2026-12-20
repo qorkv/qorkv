@@ -278,6 +278,25 @@ impl QorkvEngine {
         self.read_only.load(Ordering::SeqCst)
     }
 
+    pub(crate) fn ensure_writable(&self) -> Result<(), CoreError> {
+        if self.is_read_only() {
+            return Err(CoreError::ReadOnly);
+        }
+        Ok(())
+    }
+
+    /// Strict tenant-scoped replication pull (prevents cross-tenant data exfiltration).
+    pub fn repl_pull_for_tenant(
+        &self,
+        tenant: TenantId,
+        offset: u64,
+        limit: usize,
+    ) -> (u64, Vec<ReplEvent>) {
+        let events = self.repl_log.since_for_tenant(tenant.0, offset, limit);
+        let new_offset = events.last().map(|e| e.seq).unwrap_or(offset);
+        (new_offset, events)
+    }
+
     pub fn repl_pull(&self, offset: u64, limit: usize) -> (u64, Vec<ReplEvent>) {
         let events = self.repl_log.since(offset, limit);
         let new_offset = events.last().map(|e| e.seq).unwrap_or(offset);
@@ -360,6 +379,7 @@ impl QorkvEngine {
         ttl_ms: Option<u64>,
         nx: bool,
     ) -> Result<bool, CoreError> {
+        self.ensure_writable()?;
         self.set_internal(tenant, key, value, ttl_ms, nx, true)
     }
 
@@ -372,7 +392,9 @@ impl QorkvEngine {
         nx: bool,
         record_wal: bool,
     ) -> Result<bool, CoreError> {
-        self.auth.check_rate_limit(tenant)?;
+        if record_wal {
+            self.auth.check_rate_limit(tenant)?;
+        }
         let rt = self.tenant_rt(tenant)?;
         let ops = rt.ops_total.fetch_add(1, Ordering::Relaxed);
         rt.hot_keys.record_size(key, value.len());
@@ -446,7 +468,7 @@ impl QorkvEngine {
         }
 
         // Soft watermark 80%: transparently spill cold entries for THIS tenant only to WarmDiskSlab
-        let soft_watermark = (rt.ram_limit_bytes * 8) / 10;
+        let soft_watermark = (rt.ram_limit_bytes / 10).saturating_mul(8);
         if rt.ram_limit_bytes > 0 && current_ram > soft_watermark {
             self.spill_cold_entries(tenant, rt, soft_watermark)?;
         }
@@ -534,6 +556,7 @@ impl QorkvEngine {
     }
 
     pub fn del(&self, tenant: TenantId, keys: &[String]) -> Result<u64, CoreError> {
+        self.ensure_writable()?;
         self.del_internal(tenant, keys, true)
     }
 
@@ -543,7 +566,9 @@ impl QorkvEngine {
         keys: &[String],
         record_wal: bool,
     ) -> Result<u64, CoreError> {
-        self.auth.check_rate_limit(tenant)?;
+        if record_wal {
+            self.auth.check_rate_limit(tenant)?;
+        }
         let rt = self.tenant_rt(tenant)?;
         let mut deleted = 0u64;
 
@@ -579,6 +604,7 @@ impl QorkvEngine {
     }
 
     pub fn expire(&self, tenant: TenantId, key: &str, ttl_ms: u64) -> Result<bool, CoreError> {
+        self.ensure_writable()?;
         self.auth.check_rate_limit(tenant)?;
         let idx = self.shard_index(tenant, key);
         let mut shard = self.shards[idx]
@@ -613,6 +639,7 @@ impl QorkvEngine {
     }
 
     pub fn incr(&self, tenant: TenantId, key: &str, by: i64) -> Result<i64, CoreError> {
+        self.ensure_writable()?;
         self.auth.check_rate_limit(tenant)?;
         let rt = self.tenant_rt(tenant)?;
         let idx = self.shard_index(tenant, key);
@@ -689,6 +716,7 @@ impl QorkvEngine {
         field: &str,
         value: &[u8],
     ) -> Result<u64, CoreError> {
+        self.ensure_writable()?;
         self.auth.check_rate_limit(tenant)?;
         let rt = self.tenant_rt(tenant)?;
         let idx = self.shard_index(tenant, key);
@@ -796,6 +824,7 @@ impl QorkvEngine {
         field: &str,
         by: i64,
     ) -> Result<i64, CoreError> {
+        self.ensure_writable()?;
         self.auth.check_rate_limit(tenant)?;
         let rt = self.tenant_rt(tenant)?;
         let idx = self.shard_index(tenant, key);
@@ -857,6 +886,7 @@ impl QorkvEngine {
 
     /// Tenant-isolated FLUSHDB: physically cannot touch any other tenant's keys.
     pub fn flush_tenant(&self, tenant: TenantId) -> Result<u64, CoreError> {
+        self.ensure_writable()?;
         self.flush_tenant_internal(tenant, true)
     }
 

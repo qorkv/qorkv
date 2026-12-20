@@ -13,35 +13,65 @@ export class QorkvClient {
     this.tls = options.tls ?? false;
     this.tlsOptions = options.tlsOptions ?? {};
     this.socket = null;
+    this._connecting = null;
     this.buffer = Buffer.alloc(0);
     this.waiters = [];
   }
 
   async connect() {
-    if (this.socket && !this.socket.destroyed) return this;
+    if (this.socket && !this.socket.destroyed && !this._connecting) return this;
+    if (this._connecting) {
+      await this._connecting;
+      return this;
+    }
 
-    await new Promise((resolve, reject) => {
-      const onConnect = () => {
-        this.socket.setNoDelay(true);
-        resolve();
-      };
-      this.socket = this.tls
-        ? tls.connect({ host: this.host, port: this.port, ...this.tlsOptions }, onConnect)
-        : net.createConnection({ host: this.host, port: this.port }, onConnect);
+    this._connecting = (async () => {
+      await new Promise((resolve, reject) => {
+        const onConnect = () => {
+          this.socket.setNoDelay(true);
+          resolve();
+        };
+        this.socket = this.tls
+          ? tls.connect({ host: this.host, port: this.port, ...this.tlsOptions }, onConnect)
+          : net.createConnection({ host: this.host, port: this.port }, onConnect);
 
-      this.socket.once('error', reject);
-      this.socket.on('data', (chunk) => this._onData(chunk));
-      this.socket.on('close', () => {
-        while (this.waiters.length > 0) {
-          this.waiters.shift().reject(new Error('QorKV connection closed'));
-        }
+        this.socket.on('error', (err) => {
+          reject(err);
+          while (this.waiters.length > 0) {
+            this.waiters.shift().reject(err);
+          }
+        });
+        this.socket.on('data', (chunk) => this._onData(chunk));
+        this.socket.on('close', () => {
+          while (this.waiters.length > 0) {
+            this.waiters.shift().reject(new Error('QorKV connection closed'));
+          }
+        });
       });
-    });
 
-    if (this.token) {
-      await this.auth(this.tenantUser, this.token);
+      if (this.token) {
+        try {
+          await this._sendCommand(this.tenantUser ? ['AUTH', this.tenantUser, this.token] : ['AUTH', this.token]);
+        } catch (err) {
+          this.close();
+          throw err;
+        }
+      }
+    })();
+
+    try {
+      await this._connecting;
+    } finally {
+      this._connecting = null;
     }
     return this;
+  }
+
+  _sendCommand(args) {
+    return new Promise((resolve, reject) => {
+      this.waiters.push({ resolve, reject });
+      this.socket.write(encodeResp(args));
+    });
   }
 
   async auth(tenantUser, token) {
@@ -218,6 +248,7 @@ function tryDecodeResp(buf, offset) {
   }
   if (prefix === '*') {
     const count = Number(line);
+    if (count < 0) return { value: null, nextOffset: cursor, isError: false };
     const arr = [];
     for (let i = 0; i < count; i++) {
       const item = tryDecodeResp(buf, cursor);

@@ -1,6 +1,6 @@
 {
   "name": "@qorkv/client",
-  "version": "0.7.0",
+  "version": "1.0.0",
   "description": "Zero-dependency Node.js & TypeScript client for QorKV (Zero-Trust, Multi-Tenant, TLS 1.3, Pipelined RESP2/3).",
   "type": "module",
   "main": "./src/index.mjs",

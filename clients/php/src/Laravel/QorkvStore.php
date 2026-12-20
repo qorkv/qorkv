@@ -2,9 +2,9 @@
 
 declare(strict_types=1);
 
-namespace Qorkv\Client\Laravel;
+namespace QorKV\Client\Laravel;
 
-use Qorkv\Client\QorkvClient;
+use QorKV\Client\QorkvClient;
 
 /**
  * Drop-in Laravel Cache Store backed by QorKV.
@@ -26,7 +26,7 @@ final class QorkvStore
         if (is_numeric($raw)) {
             return $raw + 0;
         }
-        return @unserialize($raw, ['allowed_classes' => true]);
+        return @unserialize($raw, ['allowed_classes' => false]);
     }
 
     /**
@@ -51,7 +51,7 @@ final class QorkvStore
             } elseif (is_numeric($raw)) {
                 $out[$k] = $raw + 0;
             } else {
-                $out[$k] = @unserialize((string) $raw, ['allowed_classes' => true]);
+                $out[$k] = @unserialize((string) $raw, ['allowed_classes' => false]);
             }
         }
         return $out;
