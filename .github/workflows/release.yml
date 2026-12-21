@@ -193,6 +193,21 @@ jobs:
             gpg --batch --yes --detach-sign --armor -o site/rpm/repodata/repomd.xml.asc site/rpm/repodata/repomd.xml
           fi
 
+          cat << 'EOF' > site/index.html
+          <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>QorKV — Official APT &amp; YUM Package Repository</title></head>
+          <body style="font-family:system-ui,-apple-system,sans-serif;max-width:720px;margin:48px auto;padding:0 20px;line-height:1.65;color:#0b0a33">
+          <h1 style="margin-bottom:8px">QorKV Official APT &amp; YUM Repository</h1>
+          <p style="color:#475569;margin-top:0">Core Key-Value Engine — Official Debian/Ubuntu (APT) and RHEL/Rocky/Fedora (YUM/DNF) package mirror.</p>
+          <h3>Debian / Ubuntu (APT)</h3>
+          <pre style="background:#0b0a33;color:#e2e8f0;padding:14px;border-radius:8px;overflow:auto">curl -fsSL https://qorkv.github.io/qorkv/apt/qorkv.list | sudo tee /etc/apt/sources.list.d/qorkv.list
+sudo apt-get update &amp;&amp; sudo apt-get install -y qorkv</pre>
+          <h3>RHEL / Rocky / Fedora (YUM / DNF)</h3>
+          <pre style="background:#0b0a33;color:#e2e8f0;padding:14px;border-radius:8px;overflow:auto">sudo curl -fsSL https://qorkv.github.io/qorkv/rpm/qorkv.repo -o /etc/yum.repos.d/qorkv.repo
+sudo dnf install -y qorkv</pre>
+          <p style="margin-top:24px"><a href="https://qorkv.com" style="color:#1652f0;font-weight:700">qorkv.com →</a> &nbsp;·&nbsp; <a href="https://github.com/qorkv/qorkv" style="color:#1652f0;font-weight:700">GitHub Repository →</a></p>
+          </body></html>
+          EOF
+
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
         with:
