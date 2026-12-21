@@ -69,6 +69,38 @@ pub async fn serve_resp_listener(engine: Arc<QorkvEngine>, listener: TcpListener
     .await;
 }
 
+/// Zero-TCP Unix Domain Socket RESP2/3 listener for local Linux/macOS/FreeBSD IPC.
+#[cfg(unix)]
+pub async fn serve_unix_resp_listener(
+    engine: Arc<QorkvEngine>,
+    listener: tokio::net::UnixListener,
+    guard: Arc<IpAuthGuard>,
+) {
+    let sem = Arc::new(Semaphore::new(DEFAULT_MAX_CONNECTIONS));
+    let broker = Arc::new(PubSubBroker::new());
+    let local_ip = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+    loop {
+        let (stream, _) = match listener.accept().await {
+            Ok(pair) => pair,
+            Err(_) => {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+                continue;
+            }
+        };
+        let Ok(permit) = Arc::clone(&sem).try_acquire_owned() else {
+            drop(stream);
+            continue;
+        };
+        let eng = Arc::clone(&engine);
+        let g = Arc::clone(&guard);
+        let b = Arc::clone(&broker);
+        tokio::spawn(async move {
+            let _permit = permit;
+            let _ = handle_resp_client(eng, g, b, local_ip, stream).await;
+        });
+    }
+}
+
 pub async fn serve_resp_listener_with_tls(
     engine: Arc<QorkvEngine>,
     listener: TcpListener,
@@ -528,6 +560,22 @@ fn execute_command_with_broker(
 ) -> Reply {
     match cmd {
         Command::Ping(msg) => Reply::Simple(msg.unwrap_or_else(|| "PONG".to_string())),
+        Command::Hello { proto_ver } => Reply::Array(vec![
+            Reply::Bulk(b"server".to_vec()),
+            Reply::Bulk(b"qorkv".to_vec()),
+            Reply::Bulk(b"version".to_vec()),
+            Reply::Bulk(env!("CARGO_PKG_VERSION").as_bytes().to_vec()),
+            Reply::Bulk(b"proto".to_vec()),
+            Reply::Integer(i64::from(proto_ver)),
+            Reply::Bulk(b"mode".to_vec()),
+            Reply::Bulk(b"hybrid".to_vec()),
+            Reply::Bulk(b"role".to_vec()),
+            Reply::Bulk(if engine.is_read_only() {
+                b"replica".to_vec()
+            } else {
+                b"primary".to_vec()
+            }),
+        ]),
         Command::Auth { tenant, token } => {
             match engine
                 .auth()
@@ -1309,7 +1357,7 @@ fn execute_command_with_broker(
                         Err(e) => Reply::Error(format!("ERR {e}")),
                     }
                 }
-                Command::Ping(_) | Command::Auth { .. } => unreachable!(),
+                Command::Ping(_) | Command::Hello { .. } | Command::Auth { .. } => unreachable!(),
             }
         }
     }

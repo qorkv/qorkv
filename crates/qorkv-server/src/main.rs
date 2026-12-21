@@ -37,6 +37,8 @@ struct ServerConfigFile {
     tls: Option<qorkv_server::tls::TlsConfigFile>,
     #[serde(default)]
     replication: Option<qorkv_server::replication_client::ReplicationConfig>,
+    #[serde(default)]
+    unix_socket: Option<PathBuf>,
     tenants: Vec<TenantConfig>,
 }
 
@@ -122,6 +124,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let shared_guard = Arc::new(qorkv_server::security_guard::IpAuthGuard::default());
+    #[cfg(unix)]
+    if let Some(sock_path) = cfg.unix_socket {
+        let _ = std::fs::remove_file(&sock_path);
+        let unix_listener = tokio::net::UnixListener::bind(&sock_path)?;
+        println!("QorKV Unix Domain Socket listening: {}", sock_path.display());
+        tokio::spawn(qorkv_server::serve_unix_resp_listener(
+            Arc::clone(&engine),
+            unix_listener,
+            Arc::clone(&shared_guard),
+        ));
+    }
+    #[cfg(not(unix))]
+    let _ = cfg.unix_socket;
+
     tokio::spawn(qorkv_server::serve_resp_listener_with_tls_and_guard(
         Arc::clone(&engine),
         resp_listener,

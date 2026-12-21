@@ -24,6 +24,9 @@ pub enum ProtoError {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Command {
     Ping(Option<String>),
+    Hello {
+        proto_ver: u8,
+    },
     Auth {
         tenant: Option<String>,
         token: String,

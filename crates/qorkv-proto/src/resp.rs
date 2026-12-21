@@ -200,6 +200,21 @@ fn parse_args(args: Vec<Vec<u8>>) -> Result<Command, ProtoError> {
         "PING" => Ok(Command::Ping(
             args.get(1).map(|b| String::from_utf8_lossy(b).to_string()),
         )),
+        "HELLO" => {
+            let ver = match args.get(1) {
+                None => 2u8,
+                Some(b) => match as_str(b)?.as_str() {
+                    "2" => 2u8,
+                    "3" => 3u8,
+                    other => {
+                        return Err(ProtoError::Malformed(format!(
+                            "NOPROTO unsupported protocol version '{other}'"
+                        )));
+                    }
+                },
+            };
+            Ok(Command::Hello { proto_ver: ver })
+        }
         "AUTH" => match args.len() {
             2 => Ok(Command::Auth {
                 tenant: None,
