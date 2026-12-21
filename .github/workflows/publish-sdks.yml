@@ -19,7 +19,6 @@ jobs:
   sync-php-packagist:
     name: Sync PHP SDK -> qorkv/qorkv-php (Packagist)
     runs-on: ubuntu-latest
-    if: ${{ secrets.QORKV_SDK_SYNC_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -29,6 +28,10 @@ jobs:
           SYNC_TOKEN: ${{ secrets.QORKV_SDK_SYNC_TOKEN }}
           TAG_NAME: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
+          if [ -z "$SYNC_TOKEN" ]; then
+            echo "QORKV_SDK_SYNC_TOKEN not configured; skipping PHP mirror sync."
+            exit 0
+          fi
           git subtree split --prefix=clients/php -b php-split
           git remote add php-mirror "https://x-access-token:${SYNC_TOKEN}@github.com/qorkv/qorkv-php.git"
           git push php-mirror php-split:main --force
@@ -54,7 +57,6 @@ jobs:
   publish-pypi:
     name: Publish Python SDK (PyPI)
     runs-on: ubuntu-latest
-    if: ${{ secrets.PYPI_API_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -66,6 +68,10 @@ jobs:
           TWINE_USERNAME: __token__
           TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
         run: |
+          if [ -z "$TWINE_PASSWORD" ]; then
+            echo "PYPI_API_TOKEN not configured; skipping PyPI publish."
+            exit 0
+          fi
           python -m pip install --upgrade build twine
           python -m build
           twine upload --skip-existing dist/*
@@ -73,7 +79,6 @@ jobs:
   publish-npm:
     name: Publish Node/TS SDK (npm)
     runs-on: ubuntu-latest
-    if: ${{ secrets.NPM_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -84,12 +89,16 @@ jobs:
         working-directory: clients/node
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish --access public
+        run: |
+          if [ -z "$NODE_AUTH_TOKEN" ]; then
+            echo "NPM_TOKEN not configured; skipping npm publish."
+            exit 0
+          fi
+          npm publish --access public
 
   publish-crates:
     name: Publish Rust SDK (crates.io)
     runs-on: ubuntu-latest
-    if: ${{ secrets.CARGO_REGISTRY_TOKEN != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -97,12 +106,16 @@ jobs:
         working-directory: clients/rust
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish --allow-dirty
+        run: |
+          if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
+            echo "CARGO_REGISTRY_TOKEN not configured; skipping crates.io publish."
+            exit 0
+          fi
+          cargo publish --allow-dirty
 
   publish-nuget:
     name: Publish .NET SDK (NuGet)
     runs-on: ubuntu-latest
-    if: ${{ secrets.NUGET_USER != '' || secrets.NUGET_API_KEY != '' }}
     permissions:
       id-token: write
       contents: read
@@ -111,13 +124,30 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '9.0.x'
+      - name: Check NuGet credentials
+        id: nuget-check
+        env:
+          NUGET_USER: ${{ secrets.NUGET_USER }}
+          NUGET_API_KEY: ${{ secrets.NUGET_API_KEY }}
+        run: |
+          if [ -n "$NUGET_USER" ]; then
+            echo "use_oidc=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "use_oidc=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -n "$NUGET_USER" ] || [ -n "$NUGET_API_KEY" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          fi
       - name: NuGet Trusted Publishing (OIDC Login)
         id: nuget-login
-        if: ${{ secrets.NUGET_USER != '' }}
+        if: steps.nuget-check.outputs.use_oidc == 'true'
         uses: NuGet/login@v1
         with:
           user: ${{ secrets.NUGET_USER }}
       - name: Pack & push Qorkv.Client to NuGet
+        if: steps.nuget-check.outputs.enabled == 'true'
         working-directory: clients/dotnet
         env:
           NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY || secrets.NUGET_API_KEY }}
@@ -128,7 +158,6 @@ jobs:
   publish-rubygems:
     name: Publish Ruby SDK (RubyGems)
     runs-on: ubuntu-latest
-    if: ${{ secrets.RUBYGEMS_API_KEY != '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: ruby/setup-ruby@v1
@@ -139,5 +168,9 @@ jobs:
         env:
           GEM_HOST_API_KEY: ${{ secrets.RUBYGEMS_API_KEY }}
         run: |
+          if [ -z "$GEM_HOST_API_KEY" ]; then
+            echo "RUBYGEMS_API_KEY not configured; skipping RubyGems publish."
+            exit 0
+          fi
           gem build qorkv.gemspec
           gem push qorkv-*.gem
