@@ -1,11 +1,36 @@
 {
   "name": "@qorkv/client",
-  "version": "1.0.0",
+  "version": "1.7.0",
   "description": "Zero-dependency Node.js & TypeScript client for QorKV (Zero-Trust, Multi-Tenant, TLS 1.3, Pipelined RESP2/3).",
   "type": "module",
   "main": "./src/index.mjs",
   "types": "./src/index.d.ts",
+  "files": [
+    "src/",
+    "README.md"
+  ],
+  "homepage": "https://qorkv.com/docs#sdk-node",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/qorkv/qorkv.git",
+    "directory": "clients/node"
+  },
+  "bugs": {
+    "url": "https://github.com/qorkv/qorkv/issues"
+  },
+  "keywords": [
+    "qorkv",
+    "cache",
+    "redis",
+    "resp3",
+    "vector-search",
+    "queue",
+    "typescript"
+  ],
   "license": "Apache-2.0",
+  "publishConfig": {
+    "access": "public"
+  },
   "engines": {
     "node": ">=18.0.0"
   }

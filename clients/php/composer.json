@@ -1,8 +1,32 @@
 {
     "name": "qorkv/qorkv-php",
-    "description": "Zero-dependency PHP 8.1+ client & adapters (Raw PHP, Laravel, Symfony, PSR-16, CodeIgniter 4, WordPress) for QorKV.",
+    "description": "Zero-dependency PHP 8.1+ client & framework adapters (Raw PHP, Laravel, Symfony, PSR-16, CodeIgniter 4, WordPress) for QorKV.",
     "type": "library",
     "license": "Apache-2.0",
+    "homepage": "https://qorkv.com",
+    "keywords": [
+        "qorkv",
+        "cache",
+        "redis",
+        "resp3",
+        "laravel",
+        "symfony",
+        "psr-16",
+        "codeigniter",
+        "wordpress",
+        "vector-search"
+    ],
+    "authors": [
+        {
+            "name": "QorKV Contributors",
+            "homepage": "https://github.com/qorkv/qorkv"
+        }
+    ],
+    "support": {
+        "issues": "https://github.com/qorkv/qorkv/issues",
+        "source": "https://github.com/qorkv/qorkv-php",
+        "docs": "https://qorkv.com/docs#sdk-php"
+    },
     "require": {
         "php": ">=8.1"
     },
@@ -10,5 +34,6 @@
         "psr-4": {
             "QorKV\\Client\\": "src/"
         }
-    }
+    },
+    "minimum-stability": "stable"
 }
