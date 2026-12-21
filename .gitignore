@@ -9,3 +9,6 @@ docs/SECURITY_AUDIT_GPT_*.md
 .DS_Store
 .env
 .env.*
+
+__pycache__/
+*.pyc
