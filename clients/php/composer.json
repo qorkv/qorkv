@@ -1,6 +1,6 @@
 {
     "name": "qorkv/qorkv-php",
-    "description": "Zero-dependency PHP 8.1+ client & framework adapters (Raw PHP, Laravel, Symfony, PSR-16, CodeIgniter 4, WordPress) for QorKV.",
+    "description": "Zero-dependency PHP 8.3+ client & framework adapters (Raw PHP, Laravel, Symfony, PSR-16, CodeIgniter 4, WordPress) for QorKV.",
     "type": "library",
     "license": "Apache-2.0",
     "homepage": "https://qorkv.com",
@@ -28,7 +28,7 @@
         "docs": "https://qorkv.com/docs#sdk-php"
     },
     "require": {
-        "php": ">=8.1"
+        "php": ">=8.3"
     },
     "autoload": {
         "psr-4": {

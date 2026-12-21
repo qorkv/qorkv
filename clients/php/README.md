@@ -1,6 +1,6 @@
 # QorKV PHP Client & Framework Adapters (`qorkv/qorkv-php`)
 
-Zero-dependency PHP 8.1+ RESP2/3 client for **QorKV** (*Core Key-Value Engine*) with persistent socket pooling, batched `mGet`/`mSet`, TLS 1.3, SQL Document Queries, AI Vector Search, Delayed Job Queues, and 6 built-in framework adapters.
+Zero-dependency PHP 8.3+ RESP2/3 client for **QorKV** (*Core Key-Value Engine*) with persistent socket pooling, batched `mGet`/`mSet`, TLS 1.3, SQL Document Queries, AI Vector Search, Delayed Job Queues, and 6 built-in framework adapters.
 
 ## Installation
 

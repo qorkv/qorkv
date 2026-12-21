@@ -6,7 +6,7 @@ QorKV (*Core Key-Value Engine*) speaks standard **Redis RESP2/3** (`:6381` / Uni
 
 | Language | Directory | Features |
 | :--- | :--- | :--- |
-| **PHP 8.1+** | `clients/php/` | Persistent socket pooling, `mGet`/`mSet`, Pipelines, SQL, Vector, Queues + 6 Framework Adapters |
+| **PHP 8.3+** | `clients/php/` | Persistent socket pooling, `mGet`/`mSet`, Pipelines, SQL, Vector, Queues + 6 Framework Adapters |
 | **Node.js / TypeScript** | `clients/node/` | Async/Promise client with full `.d.ts` TypeScript definitions, Pipelines, SQL, Vector, Queues |
 | **Python 3.9+** | `clients/python/` | Zero-dependency RESP2/3 client, Pipelines, SQL, Vector, Queues |
 | **Go 1.21+** | `clients/go/` | Idiomatic `net.Conn` / TLS client, Pipelines, SQL, Vector, Queues |
