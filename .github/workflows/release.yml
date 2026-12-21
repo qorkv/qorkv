@@ -200,10 +200,10 @@ jobs:
           <p style="color:#475569;margin-top:0">Core Key-Value Engine — Official Debian/Ubuntu (APT) and RHEL/Rocky/Fedora (YUM/DNF) package mirror.</p>
           <h3>Debian / Ubuntu (APT)</h3>
           <pre style="background:#0b0a33;color:#e2e8f0;padding:14px;border-radius:8px;overflow:auto">curl -fsSL https://qorkv.github.io/qorkv/apt/qorkv.list | sudo tee /etc/apt/sources.list.d/qorkv.list
-sudo apt-get update &amp;&amp; sudo apt-get install -y qorkv</pre>
+          sudo apt-get update &amp;&amp; sudo apt-get install -y qorkv</pre>
           <h3>RHEL / Rocky / Fedora (YUM / DNF)</h3>
           <pre style="background:#0b0a33;color:#e2e8f0;padding:14px;border-radius:8px;overflow:auto">sudo curl -fsSL https://qorkv.github.io/qorkv/rpm/qorkv.repo -o /etc/yum.repos.d/qorkv.repo
-sudo dnf install -y qorkv</pre>
+          sudo dnf install -y qorkv</pre>
           <p style="margin-top:24px"><a href="https://qorkv.com" style="color:#1652f0;font-weight:700">qorkv.com →</a> &nbsp;·&nbsp; <a href="https://github.com/qorkv/qorkv" style="color:#1652f0;font-weight:700">GitHub Repository →</a></p>
           </body></html>
           EOF
