@@ -10,6 +10,8 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 const NONCE_LEN: usize = 12;
+/// Kangaroo-inspired 64 KiB batch write-buffer threshold to minimize NVMe write amplification (WAF).
+const WRITE_BATCH_FLUSH_BYTES: usize = 64 * 1024;
 
 /// Zero-unsafe key wrapper that wipes raw key bytes on Drop.
 struct ZeroizingKey([u8; 32]);
@@ -38,8 +40,29 @@ fn derive_slab_subkey(master: &[u8; 32], tenant_id: u32, file_id: u32) -> Zeroiz
 struct SlabState {
     file: File,
     file_id: u32,
+    file_len: u64,
+    write_buf: Vec<u8>,
     master_key: Option<ZeroizingKey>,
     active_cipher: Option<Aes256Gcm>,
+}
+
+impl SlabState {
+    fn flush_write_buf(&mut self) -> Result<(), CoreError> {
+        if self.write_buf.is_empty() {
+            return Ok(());
+        }
+        self.file.seek(SeekFrom::Start(self.file_len))?;
+        self.file.write_all(&self.write_buf)?;
+        self.file_len += self.write_buf.len() as u64;
+        self.write_buf.clear();
+        Ok(())
+    }
+}
+
+impl Drop for SlabState {
+    fn drop(&mut self) {
+        let _ = self.flush_write_buf();
+    }
 }
 
 /// Append-only warm disk slab with domain-separated AES-256-GCM encryption, live compaction,
@@ -65,6 +88,7 @@ impl WarmDiskSlab {
             .write(true)
             .open(path)?;
 
+        let file_len = file.metadata()?.len();
         let master_key = encryption_key.map(ZeroizingKey);
         let active_cipher = Self::cipher_for(master_key.as_ref(), tenant_id, 0)?;
 
@@ -74,6 +98,8 @@ impl WarmDiskSlab {
             state: Mutex::new(SlabState {
                 file,
                 file_id: 0,
+                file_len,
+                write_buf: Vec::with_capacity(WRITE_BATCH_FLUSH_BYTES),
                 master_key,
                 active_cipher,
             }),
@@ -127,8 +153,11 @@ impl WarmDiskSlab {
             (payload.to_vec(), false)
         };
 
-        let offset = guard.file.seek(SeekFrom::End(0))?;
-        guard.file.write_all(&to_write)?;
+        let offset = guard.file_len + guard.write_buf.len() as u64;
+        guard.write_buf.extend_from_slice(&to_write);
+        if guard.file_len == 0 || guard.write_buf.len() >= WRITE_BATCH_FLUSH_BYTES {
+            guard.flush_write_buf()?;
+        }
 
         Ok(DiskPointer {
             file_id,
@@ -152,8 +181,19 @@ impl WarmDiskSlab {
                     "stale disk slab pointer (generation mismatch)",
                 )));
             }
-            guard.file.seek(SeekFrom::Start(ptr.offset))?;
-            guard.file.read_exact(&mut raw)?;
+            if ptr.offset >= guard.file_len {
+                let rel = (ptr.offset - guard.file_len) as usize;
+                let end = rel.saturating_add(ptr.len as usize);
+                if end > guard.write_buf.len() {
+                    return Err(CoreError::Io(std::io::Error::other(
+                        "warm slab buffer read out of bounds",
+                    )));
+                }
+                raw.copy_from_slice(&guard.write_buf[rel..end]);
+            } else {
+                guard.file.seek(SeekFrom::Start(ptr.offset))?;
+                guard.file.read_exact(&mut raw)?;
+            }
             if ptr.encrypted {
                 let cipher = if ptr.file_id == guard.file_id {
                     guard.active_cipher.clone()
@@ -198,6 +238,7 @@ impl WarmDiskSlab {
             .state
             .lock()
             .map_err(|_| CoreError::Io(std::io::Error::other("disk slab mutex poisoned")))?;
+        guard.flush_write_buf()?;
         let old_file_id = guard.file_id;
         let new_file_id = old_file_id.wrapping_add(1);
         let new_path = self.dir.join(format!(
@@ -267,6 +308,8 @@ impl WarmDiskSlab {
         ));
         guard.file = new_file;
         guard.file_id = new_file_id;
+        guard.file_len = total_bytes as u64;
+        guard.write_buf.clear();
         guard.active_cipher = new_cipher;
         let _ = fs::remove_file(old_path);
 
@@ -285,6 +328,7 @@ impl WarmDiskSlab {
             .state
             .lock()
             .map_err(|_| CoreError::Io(std::io::Error::other("disk slab mutex poisoned")))?;
+        guard.flush_write_buf()?;
         let old_file_id = guard.file_id;
         let new_file_id = old_file_id.wrapping_add(1);
         let new_path = self.dir.join(format!(
@@ -357,6 +401,8 @@ impl WarmDiskSlab {
         ));
         guard.file = new_file;
         guard.file_id = new_file_id;
+        guard.file_len = total_bytes as u64;
+        guard.write_buf.clear();
         // Swapping drops and zeroizes the previous ZeroizingKey
         guard.master_key = Some(new_master);
         guard.active_cipher = Some(new_cipher);

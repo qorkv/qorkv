@@ -9,6 +9,7 @@ pub mod engine;
 pub mod engine_v2;
 pub mod engine_v3;
 pub mod hll;
+pub mod inline_key;
 pub mod metrics;
 pub mod queue;
 pub mod ratelimit;
