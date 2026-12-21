@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFrameworks>net8.0;net9.0</TargetFrameworks>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <PackageId>Qorkv.Client</PackageId>
+    <Version>1.7.0</Version>
+    <Authors>QorKV Contributors</Authors>
+    <Description>Zero-dependency async RESP2/3 .NET client for QorKV (Core Key-Value Engine).</Description>
+    <PackageLicenseExpression>Apache-2.0</PackageLicenseExpression>
+    <RepositoryUrl>https://github.com/qorkv/qorkv</RepositoryUrl>
+  </PropertyGroup>
+</Project>

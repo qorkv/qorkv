@@ -1,0 +1,11 @@
+[workspace]
+
+[package]
+name = "qorkv-client"
+version = "1.7.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Zero-dependency, #![forbid(unsafe_code)] Rust RESP2/3 client for QorKV (Core Key-Value Engine)."
+repository = "https://github.com/qorkv/qorkv"
+
+[dependencies]
