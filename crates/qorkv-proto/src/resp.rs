@@ -182,11 +182,22 @@ fn encode_reply_into(reply: &Reply, out: &mut Vec<u8>) {
     }
 }
 
+/// Zero-bounds-check fast CRLF scanner using slice slicing so LLVM eliminates inner bounds checks.
+#[inline]
 fn find_crlf(buf: &[u8], start: usize) -> Option<usize> {
-    if start + 1 >= buf.len() {
-        return None;
+    let slice = buf.get(start..)?;
+    let mut pos = 0usize;
+    while pos + 1 < slice.len() {
+        let rel = slice[pos..slice.len() - 1]
+            .iter()
+            .position(|&b| b == b'\r')?;
+        let idx = pos + rel;
+        if slice[idx + 1] == b'\n' {
+            return Some(start + idx);
+        }
+        pos = idx + 1;
     }
-    (start..buf.len() - 1).find(|&i| buf[i] == b'\r' && buf[i + 1] == b'\n')
+    None
 }
 
 fn as_str(bytes: &[u8]) -> Result<String, ProtoError> {
@@ -927,5 +938,21 @@ mod tests {
             try_parse_command(&mut buf, 64),
             Err(ProtoError::FrameTooLarge(64))
         ));
+    }
+
+    #[test]
+    fn resp_parser_never_panics_on_10k_adversarial_inputs() {
+        let mut state: u64 = 0x9e37_79b9_7f4a_7c15;
+        let alphabet: &[u8] = b"*$0123456789-\r\nPINGETSAU\x00\xff";
+        for i in 0..10_000usize {
+            let len = (i % 64) + 1;
+            let mut buf = BytesMut::with_capacity(len);
+            for _ in 0..len {
+                state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+                let byte = alphabet[((state >> 32) as usize) % alphabet.len()];
+                buf.extend_from_slice(&[byte]);
+            }
+            let _ = try_parse_command(&mut buf, 1024);
+        }
     }
 }

@@ -272,11 +272,15 @@ fn normalize(v: &[f32]) -> Result<Box<[f32]>, CoreError> {
         .into_boxed_slice())
 }
 
-/// 8-way unrolled zero-unsafe SIMD-friendly dot product.
-/// Breaking the floating-point dependency chain into 8 independent accumulators
-/// allows LLVM to auto-vectorize into AVX2/SSE/NEON FMA instructions without `unsafe`.
+/// 8-way unrolled zero-unsafe SIMD-friendly dot product with compile-time equal-length proof.
+/// Clamping both slices to `len = a.len().min(b.len())` proves bounds to LLVM so zero
+/// runtime bounds checks remain in the inner loop.
 #[inline]
 fn dot_product(a: &[f32], b: &[f32]) -> f32 {
+    let len = a.len().min(b.len());
+    let (a_chunks, a_rem) = a[..len].as_chunks::<8>();
+    let (b_chunks, b_rem) = b[..len].as_chunks::<8>();
+
     let mut s0 = 0.0f32;
     let mut s1 = 0.0f32;
     let mut s2 = 0.0f32;
@@ -285,9 +289,6 @@ fn dot_product(a: &[f32], b: &[f32]) -> f32 {
     let mut s5 = 0.0f32;
     let mut s6 = 0.0f32;
     let mut s7 = 0.0f32;
-
-    let (a_chunks, a_rem) = a.as_chunks::<8>();
-    let (b_chunks, b_rem) = b.as_chunks::<8>();
 
     for (ac, bc) in a_chunks.iter().zip(b_chunks.iter()) {
         s0 += ac[0] * bc[0];
@@ -321,6 +322,10 @@ pub fn quantize_sq8(unit_vec: &[f32]) -> Box<[i8]> {
 /// 8-way unrolled zero-unsafe Int8 SQ8 dot product returning normalized cosine score in `[-1.0, 1.0]`.
 #[inline]
 pub fn dot_product_sq8(a: &[i8], b: &[i8]) -> f32 {
+    let len = a.len().min(b.len());
+    let (a_chunks, a_rem) = a[..len].as_chunks::<8>();
+    let (b_chunks, b_rem) = b[..len].as_chunks::<8>();
+
     let mut s0 = 0i32;
     let mut s1 = 0i32;
     let mut s2 = 0i32;
@@ -329,9 +334,6 @@ pub fn dot_product_sq8(a: &[i8], b: &[i8]) -> f32 {
     let mut s5 = 0i32;
     let mut s6 = 0i32;
     let mut s7 = 0i32;
-
-    let (a_chunks, a_rem) = a.as_chunks::<8>();
-    let (b_chunks, b_rem) = b.as_chunks::<8>();
 
     for (ac, bc) in a_chunks.iter().zip(b_chunks.iter()) {
         s0 += i32::from(ac[0]) * i32::from(bc[0]);
