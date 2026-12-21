@@ -128,7 +128,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(sock_path) = cfg.unix_socket {
         let _ = std::fs::remove_file(&sock_path);
         let unix_listener = tokio::net::UnixListener::bind(&sock_path)?;
-        println!("QorKV Unix Domain Socket listening: {}", sock_path.display());
+        println!(
+            "QorKV Unix Domain Socket listening: {}",
+            sock_path.display()
+        );
         tokio::spawn(qorkv_server::serve_unix_resp_listener(
             Arc::clone(&engine),
             unix_listener,

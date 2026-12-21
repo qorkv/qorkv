@@ -111,13 +111,19 @@ mod tests {
 
         let long = InlineKey::from("tenant_a:catalog:category:electronics:page:42");
         assert!(!long.is_inline());
-        assert_eq!(long.as_str(), "tenant_a:catalog:category:electronics:page:42");
+        assert_eq!(
+            long.as_str(),
+            "tenant_a:catalog:category:electronics:page:42"
+        );
 
         let mut map: HashMap<InlineKey, u64> = HashMap::new();
         map.insert(short, 100);
         map.insert(long, 200);
 
         assert_eq!(map.get("item:42:price"), Some(&100));
-        assert_eq!(map.get("tenant_a:catalog:category:electronics:page:42"), Some(&200));
+        assert_eq!(
+            map.get("tenant_a:catalog:category:electronics:page:42"),
+            Some(&200)
+        );
     }
 }

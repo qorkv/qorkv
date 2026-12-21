@@ -367,7 +367,10 @@ mod tests {
         assert_eq!(std::mem::size_of_val(&*qa), std::mem::size_of_val(&*ua) / 4);
         let exact = dot_product(&ua, &ub);
         let approx = dot_product_sq8(&qa, &qb);
-        assert!((exact - approx).abs() < 0.03, "exact={exact} approx={approx}");
+        assert!(
+            (exact - approx).abs() < 0.03,
+            "exact={exact} approx={approx}"
+        );
     }
 
     #[test]
