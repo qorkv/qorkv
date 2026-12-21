@@ -308,9 +308,67 @@ fn dot_product(a: &[f32], b: &[f32]) -> f32 {
     ((s0 + s1) + (s2 + s3)) + ((s4 + s5) + (s6 + s7)) + tail
 }
 
+/// Scalar Int8 Quantization (SQ8) for L2 unit vectors in `[-1.0, 1.0]`.
+/// Cuts per-vector RAM footprint by 75% (4 bytes/dim -> 1 byte/dim).
+pub fn quantize_sq8(unit_vec: &[f32]) -> Box<[i8]> {
+    unit_vec
+        .iter()
+        .map(|&x| (x.clamp(-1.0, 1.0) * 127.0).round() as i8)
+        .collect::<Vec<i8>>()
+        .into_boxed_slice()
+}
+
+/// 8-way unrolled zero-unsafe Int8 SQ8 dot product returning normalized cosine score in `[-1.0, 1.0]`.
+#[inline]
+pub fn dot_product_sq8(a: &[i8], b: &[i8]) -> f32 {
+    let mut s0 = 0i32;
+    let mut s1 = 0i32;
+    let mut s2 = 0i32;
+    let mut s3 = 0i32;
+    let mut s4 = 0i32;
+    let mut s5 = 0i32;
+    let mut s6 = 0i32;
+    let mut s7 = 0i32;
+
+    let (a_chunks, a_rem) = a.as_chunks::<8>();
+    let (b_chunks, b_rem) = b.as_chunks::<8>();
+
+    for (ac, bc) in a_chunks.iter().zip(b_chunks.iter()) {
+        s0 += i32::from(ac[0]) * i32::from(bc[0]);
+        s1 += i32::from(ac[1]) * i32::from(bc[1]);
+        s2 += i32::from(ac[2]) * i32::from(bc[2]);
+        s3 += i32::from(ac[3]) * i32::from(bc[3]);
+        s4 += i32::from(ac[4]) * i32::from(bc[4]);
+        s5 += i32::from(ac[5]) * i32::from(bc[5]);
+        s6 += i32::from(ac[6]) * i32::from(bc[6]);
+        s7 += i32::from(ac[7]) * i32::from(bc[7]);
+    }
+    let mut tail = 0i32;
+    for (&x, &y) in a_rem.iter().zip(b_rem.iter()) {
+        tail += i32::from(x) * i32::from(y);
+    }
+
+    let total = ((s0 + s1) + (s2 + s3)) + ((s4 + s5) + (s6 + s7)) + tail;
+    (total as f32) / (127.0 * 127.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vector_sq8_quantization_saves_75pct_ram_with_high_recall() {
+        let raw_a: Vec<f32> = (0..768).map(|i| ((i % 19) as f32 - 9.0) * 0.05).collect();
+        let raw_b: Vec<f32> = (0..768).map(|i| ((i % 19) as f32 - 8.5) * 0.05).collect();
+        let ua = normalize(&raw_a).unwrap();
+        let ub = normalize(&raw_b).unwrap();
+        let qa = quantize_sq8(&ua);
+        let qb = quantize_sq8(&ub);
+        assert_eq!(std::mem::size_of_val(&*qa), std::mem::size_of_val(&*ua) / 4);
+        let exact = dot_product(&ua, &ub);
+        let approx = dot_product_sq8(&qa, &qb);
+        assert!((exact - approx).abs() < 0.03, "exact={exact} approx={approx}");
+    }
 
     #[test]
     fn vector_simd_dot_product_matches_scalar_reference() {
