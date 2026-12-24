@@ -11,6 +11,7 @@ permissions:
   packages: write
   pages: write
   id-token: write
+  attestations: write
 
 jobs:
   build-binaries:
@@ -98,6 +99,12 @@ jobs:
           cd artifacts
           sha256sum * > SHA256SUMS.txt
           cat SHA256SUMS.txt
+
+      - name: Generate SLSA Build Provenance Attestation
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: 'artifacts/*'
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
