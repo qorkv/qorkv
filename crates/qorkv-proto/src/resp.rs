@@ -1216,6 +1216,80 @@ fn parse_args(args: Vec<Vec<u8>>) -> Result<Command, ProtoError> {
                 key: as_str(&args[1])?,
             })
         }
+        "CLUSTER" => {
+            if args.len() < 2 {
+                return Err(ProtoError::WrongArity("CLUSTER".to_string()));
+            }
+            let sub = as_str(&args[1])?.to_uppercase();
+            match sub.as_str() {
+                "KEYSLOT" => {
+                    if args.len() != 3 {
+                        return Err(ProtoError::WrongArity("CLUSTER KEYSLOT".to_string()));
+                    }
+                    Ok(Command::ClusterKeySlot {
+                        key: as_str(&args[2])?,
+                    })
+                }
+                "INFO" => Ok(Command::ClusterInfo),
+                "SLOTS" => Ok(Command::ClusterSlots),
+                _ => Err(ProtoError::UnknownCommand(format!("CLUSTER {sub}"))),
+            }
+        }
+        "QOR.CLUSTER.ADDSLOTS" => {
+            if args.len() != 5 {
+                return Err(ProtoError::WrongArity("QOR.CLUSTER.ADDSLOTS".to_string()));
+            }
+            let start = as_str(&args[3])?
+                .parse::<u16>()
+                .map_err(|_| ProtoError::Malformed("invalid slot start".to_string()))?;
+            let end = as_str(&args[4])?
+                .parse::<u16>()
+                .map_err(|_| ProtoError::Malformed("invalid slot end".to_string()))?;
+            Ok(Command::QorClusterAddSlots {
+                node_id: as_str(&args[1])?,
+                addr: as_str(&args[2])?,
+                start,
+                end,
+            })
+        }
+        "QOR.CLUSTER.ROUTE" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("QOR.CLUSTER.ROUTE".to_string()));
+            }
+            Ok(Command::QorClusterRoute {
+                key: as_str(&args[1])?,
+            })
+        }
+        "QOR.HA.STATUS" => Ok(Command::QorHaStatus),
+        "QOR.HA.ELECT" => {
+            if args.len() != 3 {
+                return Err(ProtoError::WrongArity("QOR.HA.ELECT".to_string()));
+            }
+            let votes = as_str(&args[1])?
+                .parse::<usize>()
+                .map_err(|_| ProtoError::Malformed("invalid votes".to_string()))?;
+            let total_nodes = as_str(&args[2])?
+                .parse::<usize>()
+                .map_err(|_| ProtoError::Malformed("invalid total_nodes".to_string()))?;
+            Ok(Command::QorHaElect { votes, total_nodes })
+        }
+        "QOR.BACKUP.CREATE" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("QOR.BACKUP.CREATE".to_string()));
+            }
+            Ok(Command::QorBackupCreate {
+                label: as_str(&args[1])?,
+            })
+        }
+        "QOR.BACKUP.LIST" => Ok(Command::QorBackupList),
+        "QOR.BACKUP.VERIFY" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("QOR.BACKUP.VERIFY".to_string()));
+            }
+            Ok(Command::QorBackupVerify {
+                label: as_str(&args[1])?,
+            })
+        }
         "SUBSCRIBE" => {
             if args.len() < 2 {
                 return Err(ProtoError::WrongArity("SUBSCRIBE".to_string()));

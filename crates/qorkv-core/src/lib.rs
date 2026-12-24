@@ -2,7 +2,9 @@
 
 pub mod admission;
 pub mod audit;
+pub mod backup;
 pub mod bloom;
+pub mod cluster;
 pub mod disk_slab;
 pub mod doc_query;
 pub mod engine;

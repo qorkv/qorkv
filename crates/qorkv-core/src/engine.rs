@@ -1,5 +1,6 @@
 use crate::admission::TinyLfuSketch;
 use crate::audit::AuditLog;
+use crate::cluster::ClusterState;
 use crate::disk_slab::WarmDiskSlab;
 use crate::doc_query::DocStore;
 use crate::metrics::HotKeyDetector;
@@ -95,6 +96,8 @@ pub struct QorkvEngine {
     pub(crate) repl_log: ReplicationLog,
     pub(crate) read_only: AtomicBool,
     pub(crate) replica_offset: AtomicU64,
+    pub(crate) disk_dir: PathBuf,
+    pub(crate) cluster: RwLock<ClusterState>,
 }
 
 impl QorkvEngine {
@@ -140,6 +143,7 @@ impl QorkvEngine {
             );
         }
 
+        let disk_dir = config.disk_dir.clone();
         let audit = AuditLog::open(config.disk_dir.clone()).ok();
         let snapshot = SnapshotStore::new(config.disk_dir.clone());
         let wal = if config.enable_wal {
@@ -160,6 +164,8 @@ impl QorkvEngine {
             repl_log: ReplicationLog::default(),
             read_only: AtomicBool::new(false),
             replica_offset: AtomicU64::new(0),
+            disk_dir,
+            cluster: RwLock::new(ClusterState::default()),
         };
 
         engine.load_snapshot_if_present()?;

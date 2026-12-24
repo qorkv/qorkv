@@ -1407,6 +1407,97 @@ fn execute_command_with_broker(
                         Err(e) => Reply::Error(format!("ERR {e}")),
                     }
                 }
+                Command::ClusterKeySlot { key } => {
+                    Reply::Integer(qorkv_core::cluster::key_slot(&key) as i64)
+                }
+                Command::ClusterInfo => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[]) {
+                        return err;
+                    }
+                    match engine.cluster_info() {
+                        Ok(info) => Reply::Bulk(info.into_bytes()),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::ClusterSlots => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[]) {
+                        return err;
+                    }
+                    match engine.cluster_slots_json() {
+                        Ok(json) => Reply::Bulk(json),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorClusterAddSlots {
+                    node_id,
+                    addr,
+                    start,
+                    end,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Admin, &[]) {
+                        return err;
+                    }
+                    match engine.cluster_assign_slots(node_id, addr, start, end) {
+                        Ok(true) => Reply::Simple("OK".to_string()),
+                        Ok(false) => Reply::Error("ERR invalid slot range".to_string()),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorClusterRoute { key } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&key]) {
+                        return err;
+                    }
+                    match engine.cluster_route(&key) {
+                        Ok(Ok(slot)) => Reply::Integer(slot as i64),
+                        Ok(Err((slot, addr))) => Reply::Error(format!("MOVED {slot} {addr}")),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorHaStatus => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[]) {
+                        return err;
+                    }
+                    match engine.ha_status_json() {
+                        Ok(json) => Reply::Bulk(json),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorHaElect { votes, total_nodes } => {
+                    if let Some(err) = check_rbac(principal, Permission::Admin, &[]) {
+                        return err;
+                    }
+                    match engine.ha_elect(votes, total_nodes) {
+                        Ok(json) => Reply::Bulk(json),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorBackupCreate { label } => {
+                    if let Some(err) = check_rbac(principal, Permission::Ops, &[]) {
+                        return err;
+                    }
+                    match engine.backup_create(&label) {
+                        Ok(json) => Reply::Bulk(json),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorBackupList => {
+                    if let Some(err) = check_rbac(principal, Permission::Ops, &[]) {
+                        return err;
+                    }
+                    match engine.backup_list() {
+                        Ok(json) => Reply::Bulk(json),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorBackupVerify { label } => {
+                    if let Some(err) = check_rbac(principal, Permission::Ops, &[]) {
+                        return err;
+                    }
+                    match engine.backup_verify(&label) {
+                        Ok(json) => Reply::Bulk(json),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
                 Command::QorAuditVerify => {
                     if let Some(err) = check_rbac(principal, Permission::Ops, &[]) {
                         engine.audit_record(

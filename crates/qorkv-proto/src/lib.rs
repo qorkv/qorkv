@@ -268,6 +268,32 @@ pub enum Command {
     TsInfo {
         key: String,
     },
+    ClusterKeySlot {
+        key: String,
+    },
+    ClusterInfo,
+    ClusterSlots,
+    QorClusterAddSlots {
+        node_id: String,
+        addr: String,
+        start: u16,
+        end: u16,
+    },
+    QorClusterRoute {
+        key: String,
+    },
+    QorHaStatus,
+    QorHaElect {
+        votes: usize,
+        total_nodes: usize,
+    },
+    QorBackupCreate {
+        label: String,
+    },
+    QorBackupList,
+    QorBackupVerify {
+        label: String,
+    },
     QorAuditVerify,
     QorMetrics,
     QorHotKeys {

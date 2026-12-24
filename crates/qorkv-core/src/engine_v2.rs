@@ -673,6 +673,97 @@ impl QorkvEngine {
         Ok(store.info(key))
     }
 
+    pub fn cluster_info(&self) -> Result<String, CoreError> {
+        let c = self
+            .cluster
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("cluster lock poisoned")))?;
+        Ok(format!(
+            "cluster_state:ok\r\ncluster_slots_assigned:{}\r\ncluster_slots_ok:{}\r\ncluster_known_nodes:{}\r\ncluster_current_term:{}\r\ncluster_role:{:?}\r\n",
+            c.assigned_slot_count(),
+            c.assigned_slot_count(),
+            c.ha.cluster_peers,
+            c.ha.current_term,
+            c.ha.role
+        ))
+    }
+
+    pub fn cluster_slots_json(&self) -> Result<Vec<u8>, CoreError> {
+        let c = self
+            .cluster
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("cluster lock poisoned")))?;
+        let ranges: Vec<_> = c.ranges.values().cloned().collect();
+        serde_json::to_vec(&ranges).map_err(|e| CoreError::Codec(e.to_string()))
+    }
+
+    pub fn cluster_assign_slots(
+        &self,
+        node_id: String,
+        addr: String,
+        start: u16,
+        end: u16,
+    ) -> Result<bool, CoreError> {
+        let mut c = self
+            .cluster
+            .write()
+            .map_err(|_| CoreError::Io(std::io::Error::other("cluster lock poisoned")))?;
+        Ok(c.assign_slots(node_id, addr, start, end))
+    }
+
+    pub fn cluster_route(&self, key: &str) -> Result<Result<u16, (u16, String)>, CoreError> {
+        let c = self
+            .cluster
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("cluster lock poisoned")))?;
+        Ok(c.route_key(key))
+    }
+
+    pub fn ha_status_json(&self) -> Result<Vec<u8>, CoreError> {
+        let c = self
+            .cluster
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("cluster lock poisoned")))?;
+        serde_json::to_vec(&c.ha).map_err(|e| CoreError::Codec(e.to_string()))
+    }
+
+    pub fn ha_elect(&self, votes: usize, total_nodes: usize) -> Result<Vec<u8>, CoreError> {
+        let mut c = self
+            .cluster
+            .write()
+            .map_err(|_| CoreError::Io(std::io::Error::other("cluster lock poisoned")))?;
+        let won = c.ha.elect(votes, total_nodes);
+        serde_json::to_vec(&serde_json::json!({
+            "elected": won,
+            "role": c.ha.role,
+            "term": c.ha.current_term,
+            "quorum": c.ha.quorum()
+        }))
+        .map_err(|e| CoreError::Codec(e.to_string()))
+    }
+
+    pub fn backup_create(&self, label: &str) -> Result<Vec<u8>, CoreError> {
+        let (keys_saved, _) = self.save_snapshot()?;
+        let wal_offset = self.repl_log.current_offset();
+        let manifest =
+            crate::backup::create_backup_manifest(&self.disk_dir, label, keys_saved, wal_offset)?;
+        serde_json::to_vec(&manifest).map_err(|e| CoreError::Codec(e.to_string()))
+    }
+
+    pub fn backup_list(&self) -> Result<Vec<u8>, CoreError> {
+        let list = crate::backup::list_backups(&self.disk_dir)?;
+        serde_json::to_vec(&list).map_err(|e| CoreError::Codec(e.to_string()))
+    }
+
+    pub fn backup_verify(&self, label: &str) -> Result<Vec<u8>, CoreError> {
+        let (valid, manifest) = crate::backup::verify_backup(&self.disk_dir, label)?;
+        serde_json::to_vec(&serde_json::json!({
+            "valid": valid,
+            "manifest": manifest
+        }))
+        .map_err(|e| CoreError::Codec(e.to_string()))
+    }
+
     /// Rewrites live WarmDisk pointers for a tenant into a compacted slab file, reclaiming dead space.
     pub fn compact_tenant_disk(&self, tenant: TenantId) -> Result<(usize, usize), CoreError> {
         let rt = self.tenant_rt(tenant)?;
