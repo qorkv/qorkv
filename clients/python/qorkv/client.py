@@ -44,6 +44,7 @@ class QorkvClient:
         raw.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         if self.use_tls:
             ctx = ssl.create_default_context(cafile=self.ca_file)
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
             if self.client_cert and self.client_key:
                 ctx.load_cert_chain(certfile=self.client_cert, keyfile=self.client_key)
             sock: socket.socket = ctx.wrap_socket(raw, server_hostname=self.host)
