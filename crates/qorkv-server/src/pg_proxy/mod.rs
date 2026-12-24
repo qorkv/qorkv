@@ -457,7 +457,7 @@ fn invalidate_pg_table(
 
 #[allow(clippy::too_many_arguments)]
 fn publish_pg_cdc_event(
-    engine: &QorkvEngine,
+    engine: &Arc<QorkvEngine>,
     broker: &PubSubBroker,
     tenant_id: TenantId,
     cfg: &PgListenerConfig,
@@ -521,6 +521,17 @@ fn publish_pg_cdc_event(
             Some(table),
             payload.as_bytes().to_vec(),
             cfg.cdc_topic_partitions,
+        );
+    }
+
+    if !cfg.cdc_webhooks.is_empty() {
+        crate::webhook_sink::dispatch_cdc_webhooks(
+            Arc::clone(engine),
+            tenant_id,
+            channel.clone(),
+            format!("cdc.{}.{table}.webhook.dlq", cfg.tenant),
+            payload.clone(),
+            cfg.cdc_webhooks.clone(),
         );
     }
 

@@ -100,6 +100,73 @@ pub async fn handle_http_connection(
                 ),
             }
         }
+        ("GET", "/api/v1/proxies") => match authenticate_http(&engine, &guard, peer_ip, &headers) {
+            Ok(principal) if !principal.can_run(Permission::Read) => (
+                "403 Forbidden",
+                "application/json",
+                json!({ "ok": false, "error": "NOPERM read permission required" }).to_string(),
+            ),
+            Ok(principal) => {
+                let tname = engine.tenant_name(principal.tenant).unwrap_or("");
+                let mysql = mysql_metrics.snapshot_for_tenant(tname);
+                let postgres = pg_metrics.snapshot_for_tenant(tname);
+                (
+                    "200 OK",
+                    "application/json",
+                    json!({ "ok": true, "tenant": tname, "mysql": mysql, "postgres": postgres })
+                        .to_string(),
+                )
+            }
+            Err((code, msg)) => (
+                code,
+                "application/json",
+                json!({ "ok": false, "error": msg }).to_string(),
+            ),
+        },
+        ("GET", "/api/v1/topics") => match authenticate_http(&engine, &guard, peer_ip, &headers) {
+            Ok(principal) if !principal.can_run(Permission::Read) => (
+                "403 Forbidden",
+                "application/json",
+                json!({ "ok": false, "error": "NOPERM read permission required" }).to_string(),
+            ),
+            Ok(principal) => {
+                let q = parse_query(query_str);
+                let name = q.get("name").map(String::as_str).unwrap_or("");
+                if name.is_empty() {
+                    (
+                        "400 Bad Request",
+                        "application/json",
+                        json!({ "ok": false, "error": "missing ?name=<topic> query parameter" })
+                            .to_string(),
+                    )
+                } else if !principal.can_access_key(name) {
+                    (
+                        "403 Forbidden",
+                        "application/json",
+                        json!({ "ok": false, "error": "NOPERM topic prefix restricted" })
+                            .to_string(),
+                    )
+                } else {
+                    match engine.topic_info(principal.tenant, name) {
+                        Ok(info) => (
+                            "200 OK",
+                            "application/json",
+                            json!({ "ok": true, "data": info }).to_string(),
+                        ),
+                        Err(e) => (
+                            "500 Internal Server Error",
+                            "application/json",
+                            json!({ "ok": false, "error": e.to_string() }).to_string(),
+                        ),
+                    }
+                }
+            }
+            Err((code, msg)) => (
+                code,
+                "application/json",
+                json!({ "ok": false, "error": msg }).to_string(),
+            ),
+        },
         ("GET", "/api/v1/keys") => match authenticate_http(&engine, &guard, peer_ip, &headers) {
             Ok(principal) if !principal.can_run(Permission::Read) => (
                 "403 Forbidden",

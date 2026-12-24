@@ -48,6 +48,9 @@ pub struct PgListenerConfig {
     /// Optional: emit Debezium-compatible JSON envelope format for Kafka/Flink/ClickHouse consumers.
     #[serde(default)]
     pub cdc_debezium_format: bool,
+    /// Optional: push CDC events asynchronously to HTTP webhooks with HMAC-SHA256 signing, retry, and automatic DLQ.
+    #[serde(default)]
+    pub cdc_webhooks: Vec<crate::webhook_sink::WebhookSinkConfig>,
     #[serde(default)]
     pub cache_key_prefix: Option<String>,
     #[serde(default)]

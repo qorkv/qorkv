@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
@@ -18,7 +19,7 @@ pub struct MysqlProxyMetrics {
     pub upstream_errors: AtomicU64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct MysqlProxyMetricsSnapshot {
     pub cache_hits: u64,
     pub cache_misses: u64,
@@ -60,6 +61,13 @@ impl MysqlProxyMetricsRegistry {
         if let Ok(mut guard) = self.by_tenant.write() {
             guard.insert(tenant.to_string(), metrics);
         }
+    }
+
+    pub fn snapshot_for_tenant(&self, tenant: &str) -> Option<MysqlProxyMetricsSnapshot> {
+        self.by_tenant
+            .read()
+            .ok()
+            .and_then(|g| g.get(tenant).map(|m| m.snapshot()))
     }
 
     pub fn render_prometheus_for_tenant(&self, tenant: &str) -> String {

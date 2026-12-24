@@ -7,6 +7,7 @@ pub mod replication_client;
 pub mod security_guard;
 pub mod studio;
 pub mod tls;
+pub mod webhook_sink;
 
 use bytes::BytesMut;
 use pubsub::PubSubBroker;

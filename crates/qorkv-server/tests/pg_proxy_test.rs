@@ -282,6 +282,7 @@ async fn pg_v3_proxy_handshake_cache_invalidation_cdc_tx_and_extended_query() {
             cdc_topic: true,
             cdc_topic_partitions: 1,
             cdc_debezium_format: false,
+            cdc_webhooks: vec![],
             cache_key_prefix: None,
             cdc_channel_prefix: None,
         },

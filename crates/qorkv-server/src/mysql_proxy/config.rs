@@ -57,6 +57,9 @@ pub struct MysqlListenerConfig {
     /// so Kafka Connect / Debezium / Flink / ClickHouse consumers can ingest them without schema changes.
     #[serde(default)]
     pub cdc_debezium_format: bool,
+    /// Optional: push CDC events asynchronously to HTTP webhooks with HMAC-SHA256 signing, retry, and automatic DLQ.
+    #[serde(default)]
+    pub cdc_webhooks: Vec<crate::webhook_sink::WebhookSinkConfig>,
     /// Optional custom key prefix for cached queries (defaults to `<tenant>:mysql`).
     #[serde(default)]
     pub cache_key_prefix: Option<String>,
