@@ -28,7 +28,7 @@ codegen-units = 1
 strip = "symbols"
 
 [workspace.dependencies]
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 bytes = "1.7"
 clap = { version = "4.5", features = ["derive"] }
 hashbrown = "0.15"
