@@ -11,9 +11,7 @@ on:
         required: false
         default: 'v1.9.0'
 
-permissions:
-  contents: write
-  id-token: write
+permissions: read-all
 
 jobs:
   sync-php-packagist:
@@ -41,6 +39,8 @@ jobs:
   tag-go-module:
     name: Tag Go Module (clients/go/vX.Y.Z)
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:

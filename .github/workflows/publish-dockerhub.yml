@@ -8,6 +8,8 @@ on:
         required: true
         default: "1.7.0"
 
+permissions: read-all
+
 jobs:
   publish-dockerhub:
     name: Build & Push QorKV to Docker Hub (amd64 + arm64)

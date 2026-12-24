@@ -1,5 +1,5 @@
 # Ultra-small static musl build (< 6 MB final scratch image, zero glibc dependency)
-FROM rust:1.85-alpine AS builder
+FROM rust:1.85-alpine@sha256:4333721398de61f53ccbe53b0b855bcc4bb49e55828e8f652d7a8ac33dd0c118 AS builder
 RUN apk add --no-cache musl-dev
 WORKDIR /src
 COPY . .
