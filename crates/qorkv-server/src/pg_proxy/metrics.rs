@@ -9,6 +9,8 @@ use std::sync::{Arc, RwLock};
 pub struct PgProxyMetrics {
     pub cache_hits: AtomicU64,
     pub cache_misses: AtomicU64,
+    pub replica_reads: AtomicU64,
+    pub replica_fallbacks: AtomicU64,
     pub passthrough_queries: AtomicU64,
     pub invalidations: AtomicU64,
     pub cdc_published: AtomicU64,
@@ -19,6 +21,8 @@ pub struct PgProxyMetrics {
 pub struct PgProxyMetricsSnapshot {
     pub cache_hits: u64,
     pub cache_misses: u64,
+    pub replica_reads: u64,
+    pub replica_fallbacks: u64,
     pub passthrough_queries: u64,
     pub invalidations: u64,
     pub cdc_published: u64,
@@ -30,6 +34,8 @@ impl PgProxyMetrics {
         PgProxyMetricsSnapshot {
             cache_hits: self.cache_hits.load(Ordering::Relaxed),
             cache_misses: self.cache_misses.load(Ordering::Relaxed),
+            replica_reads: self.replica_reads.load(Ordering::Relaxed),
+            replica_fallbacks: self.replica_fallbacks.load(Ordering::Relaxed),
             passthrough_queries: self.passthrough_queries.load(Ordering::Relaxed),
             invalidations: self.invalidations.load(Ordering::Relaxed),
             cdc_published: self.cdc_published.load(Ordering::Relaxed),
@@ -72,6 +78,12 @@ impl PgProxyMetricsRegistry {
              # HELP qorkv_pg_proxy_cache_misses_total PostgreSQL Proxy Read-Through Cache MISSes\n\
              # TYPE qorkv_pg_proxy_cache_misses_total counter\n\
              qorkv_pg_proxy_cache_misses_total{{tenant=\"{tenant}\"}} {}\n\
+             # HELP qorkv_pg_proxy_replica_reads_total PostgreSQL Proxy Read/Write Split reads served by Read-Replicas\n\
+             # TYPE qorkv_pg_proxy_replica_reads_total counter\n\
+             qorkv_pg_proxy_replica_reads_total{{tenant=\"{tenant}\"}} {}\n\
+             # HELP qorkv_pg_proxy_replica_fallbacks_total PostgreSQL Proxy Read-Replica failbacks to Primary\n\
+             # TYPE qorkv_pg_proxy_replica_fallbacks_total counter\n\
+             qorkv_pg_proxy_replica_fallbacks_total{{tenant=\"{tenant}\"}} {}\n\
              # HELP qorkv_pg_proxy_passthrough_queries_total PostgreSQL Proxy fail-open passthrough queries\n\
              # TYPE qorkv_pg_proxy_passthrough_queries_total counter\n\
              qorkv_pg_proxy_passthrough_queries_total{{tenant=\"{tenant}\"}} {}\n\
@@ -86,6 +98,8 @@ impl PgProxyMetricsRegistry {
              qorkv_pg_proxy_upstream_errors_total{{tenant=\"{tenant}\"}} {}\n",
             s.cache_hits,
             s.cache_misses,
+            s.replica_reads,
+            s.replica_fallbacks,
             s.passthrough_queries,
             s.invalidations,
             s.cdc_published,

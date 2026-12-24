@@ -11,6 +11,7 @@
 pub mod config;
 pub mod metrics;
 pub mod packet;
+pub mod replica;
 
 use crate::mysql_proxy::sql_classifier::{classify_sql, SqlKind};
 use crate::pubsub::PubSubBroker;
@@ -23,10 +24,11 @@ use packet::{
 };
 use qorkv_core::engine::QorkvEngine;
 use qorkv_core::security::TenantId;
+use replica::{connect_and_authenticate_pg_replica, parse_pg_startup_user_db};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -55,6 +57,7 @@ pub async fn serve_pg_proxy_listener(
     };
 
     let m_bg = Arc::clone(&m);
+    let replica_rr = Arc::new(AtomicUsize::new(0));
     tokio::spawn(async move {
         loop {
             let (client, _) = match listener.accept().await {
@@ -69,8 +72,9 @@ pub async fn serve_pg_proxy_listener(
             let brk = Arc::clone(&broker);
             let met = Arc::clone(&m_bg);
             let c = Arc::clone(&cfg);
+            let rr = Arc::clone(&replica_rr);
             tokio::spawn(async move {
-                let _ = handle_pg_connection(client, eng, brk, met, c, tenant_id).await;
+                let _ = handle_pg_connection(client, eng, brk, met, c, tenant_id, rr).await;
             });
         }
     });
@@ -85,6 +89,7 @@ async fn handle_pg_connection(
     metrics: Arc<PgProxyMetrics>,
     cfg: Arc<PgListenerConfig>,
     tenant_id: TenantId,
+    replica_rr: Arc<AtomicUsize>,
 ) -> io::Result<()> {
     let mut upstream = match TcpStream::connect(&cfg.upstream_addr).await {
         Ok(s) => {
@@ -98,7 +103,7 @@ async fn handle_pg_connection(
     };
 
     // ---- Phase 1: Startup / SSLRequest / CancelRequest / Auth Passthrough ----
-    loop {
+    let (client_user, client_db) = loop {
         let Some(startup) = read_startup_packet(&mut client).await? else {
             return Ok(());
         };
@@ -122,8 +127,8 @@ async fn handle_pg_connection(
             // Server declined SSL ('N') -> client sends StartupMessage next
             continue;
         }
-        break;
-    }
+        break parse_pg_startup_user_db(&startup.body);
+    };
 
     let mut in_transaction = false;
 
@@ -156,10 +161,11 @@ async fn handle_pg_connection(
         }
     }
 
-    // ---- Phase 2: Command Loop (Simple Query 'Q' + Extended Query Pipeline) ----
+    // ---- Phase 2: Command Loop (Simple Query 'Q' + Extended Query Pipeline + Read/Write Split) ----
     let mut prepared_stmts: HashMap<String, (String, SqlKind)> = HashMap::new();
     let mut bound_portals: HashMap<String, String> = HashMap::new();
     let mut pending_mutations: Vec<(&'static str, String)> = Vec::new();
+    let mut replica_conn: Option<TcpStream> = None;
 
     loop {
         let Some(msg) = read_pg_message(&mut client).await? else {
@@ -203,12 +209,19 @@ async fn handle_pg_connection(
                     }
 
                     metrics.cache_misses.fetch_add(1, Ordering::Relaxed);
-                    write_pg_message(&mut upstream, &msg).await?;
-                    upstream.flush().await?;
-
-                    let outcome =
-                        forward_until_ready(&mut upstream, &mut client, true, cfg.max_cache_bytes)
-                            .await?;
+                    let outcome = execute_pg_read_with_replica_fallback(
+                        &mut upstream,
+                        &mut replica_conn,
+                        &mut client,
+                        &msg,
+                        &cfg,
+                        &replica_rr,
+                        client_user.as_deref(),
+                        client_db.as_deref(),
+                        true,
+                        &metrics,
+                    )
+                    .await?;
                     in_transaction = outcome.in_transaction;
 
                     if let Some(captured) = outcome.captured {
@@ -354,6 +367,68 @@ struct PgForwardOutcome {
     had_error: bool,
     affected_rows: u64,
     captured: Option<Vec<PgMessage>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_pg_read_with_replica_fallback(
+    primary: &mut TcpStream,
+    replica_conn: &mut Option<TcpStream>,
+    client: &mut TcpStream,
+    msg: &PgMessage,
+    cfg: &PgListenerConfig,
+    replica_rr: &AtomicUsize,
+    client_user: Option<&str>,
+    client_db: Option<&str>,
+    allow_capture: bool,
+    metrics: &PgProxyMetrics,
+) -> io::Result<PgForwardOutcome> {
+    if !cfg.read_replicas.is_empty() {
+        if replica_conn.is_none() {
+            let user = cfg
+                .replica_user
+                .as_deref()
+                .or(client_user)
+                .unwrap_or("postgres");
+            let password = cfg.replica_password.as_deref();
+            let db = cfg.replica_database.as_deref().or(client_db);
+            let n = cfg.read_replicas.len();
+            let start = replica_rr.fetch_add(1, Ordering::Relaxed) % n;
+            for offset in 0..n {
+                let addr = &cfg.read_replicas[(start + offset) % n];
+                match connect_and_authenticate_pg_replica(addr, user, password, db).await {
+                    Ok(stream) => {
+                        *replica_conn = Some(stream);
+                        break;
+                    }
+                    Err(_) => {
+                        metrics.replica_fallbacks.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+        }
+
+        if let Some(rep) = replica_conn.as_mut() {
+            if write_pg_message(rep, msg).await.is_ok() && rep.flush().await.is_ok() {
+                match forward_until_ready(rep, client, allow_capture, cfg.max_cache_bytes).await {
+                    Ok(outcome) => {
+                        metrics.replica_reads.fetch_add(1, Ordering::Relaxed);
+                        return Ok(outcome);
+                    }
+                    Err(_) => {
+                        *replica_conn = None;
+                        metrics.replica_fallbacks.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            } else {
+                *replica_conn = None;
+                metrics.replica_fallbacks.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    write_pg_message(primary, msg).await?;
+    primary.flush().await?;
+    forward_until_ready(primary, client, allow_capture, cfg.max_cache_bytes).await
 }
 
 async fn forward_until_ready(
@@ -532,6 +607,18 @@ fn publish_pg_cdc_event(
             format!("cdc.{}.{table}.webhook.dlq", cfg.tenant),
             payload.clone(),
             cfg.cdc_webhooks.clone(),
+        );
+    }
+
+    if let Some(search_idx) = cfg.cdc_search_indexes.get(table) {
+        let _ = engine.epoch_bump(tenant_id, &format!("search:{search_idx}"));
+        let search_topic = format!("cdc.search.{search_idx}");
+        let _ = engine.topic_produce(
+            tenant_id,
+            &search_topic,
+            Some(table),
+            payload.as_bytes().to_vec(),
+            1,
         );
     }
 

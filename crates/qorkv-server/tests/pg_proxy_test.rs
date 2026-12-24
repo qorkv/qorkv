@@ -283,6 +283,11 @@ async fn pg_v3_proxy_handshake_cache_invalidation_cdc_tx_and_extended_query() {
             cdc_topic_partitions: 1,
             cdc_debezium_format: false,
             cdc_webhooks: vec![],
+            cdc_search_indexes: HashMap::new(),
+            read_replicas: vec![],
+            replica_user: None,
+            replica_password: None,
+            replica_database: None,
             cache_key_prefix: None,
             cdc_channel_prefix: None,
         },
@@ -429,4 +434,113 @@ async fn pg_v3_proxy_handshake_cache_invalidation_cdc_tx_and_extended_query() {
         .unwrap();
     assert_eq!(replayed.len(), 1);
     assert_eq!(replayed[0].offset, 0);
+}
+
+#[tokio::test]
+async fn pg_v3_proxy_read_write_split_and_zero_etl_search_epoch_sync() {
+    let (primary_addr, primary_queries) = spawn_mock_postgres().await;
+    let (replica_addr, replica_queries) = spawn_mock_postgres().await;
+
+    let tmp_dir = TempDirGuard::new("qorkv_pg_rw_split_test");
+    let engine = Arc::new(
+        QorkvEngine::new(EngineConfig {
+            shards: 8,
+            disk_dir: tmp_dir.path().to_path_buf(),
+            enable_wal: false,
+            tenants: vec![TenantConfig {
+                id: 1,
+                name: "tenant_a".into(),
+                token: "admin-secret-token".into(),
+                ram_limit_bytes: 16 * 1024 * 1024,
+                disk_limit_bytes: 32 * 1024 * 1024,
+                max_qps: 100_000,
+                encrypt_at_rest: false,
+                encryption_key_hex: None,
+                users: vec![],
+            }],
+        })
+        .unwrap(),
+    );
+
+    let broker = Arc::new(PubSubBroker::new());
+    let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = proxy_listener.local_addr().unwrap();
+    let metrics_reg = Arc::new(PgProxyMetricsRegistry::default());
+
+    let mut search_map = HashMap::new();
+    search_map.insert("products".to_string(), "ft_products".to_string());
+
+    let metrics = serve_pg_proxy_listener(
+        Arc::clone(&engine),
+        Arc::clone(&broker),
+        Arc::clone(&metrics_reg),
+        PgListenerConfig {
+            name: Some("pg-ecommerce-rw".into()),
+            enabled: true,
+            tenant: "tenant_a".into(),
+            listen_addr: proxy_addr.to_string(),
+            upstream_addr: primary_addr,
+            cache_ttl_secs: 60,
+            max_cache_bytes: 2 * 1024 * 1024,
+            cacheable_tables: vec!["products".into()],
+            exclude_tables: vec![],
+            table_ttls: HashMap::new(),
+            exclude_query_patterns: vec![],
+            cdc_tables: vec!["products".into()],
+            cdc_stream: false,
+            cdc_topic: false,
+            cdc_topic_partitions: 4,
+            cdc_debezium_format: false,
+            cdc_webhooks: vec![],
+            cdc_search_indexes: search_map,
+            read_replicas: vec![replica_addr],
+            replica_user: Some("postgres".into()),
+            replica_password: None,
+            replica_database: Some("app".into()),
+            cache_key_prefix: None,
+            cdc_channel_prefix: None,
+        },
+        proxy_listener,
+    )
+    .await;
+
+    let mut client = TcpStream::connect(proxy_addr).await.unwrap();
+    let mut startup_body = 196_608u32.to_be_bytes().to_vec();
+    startup_body.extend_from_slice(b"user\0postgres\0database\0app\0\0");
+    write_startup_packet(&mut client, &PgStartupPacket { body: startup_body })
+        .await
+        .unwrap();
+    client.flush().await.unwrap();
+    let _ = read_pg_message(&mut client).await.unwrap().unwrap();
+    let _ = read_pg_message(&mut client).await.unwrap().unwrap();
+
+    // 1. Cache-miss SELECT routes to Read-Replica (Primary sees 0 queries!)
+    let r1 = send_pg_simple_query(&mut client, "SELECT name FROM products WHERE id = 1").await;
+    assert_eq!(r1.len(), 4);
+    assert_eq!(replica_queries.load(Ordering::SeqCst), 1);
+    assert_eq!(primary_queries.load(Ordering::SeqCst), 0);
+    assert_eq!(metrics.snapshot().replica_reads, 1);
+
+    // 2. Second SELECT hits QorKV Hot RAM
+    let r2 = send_pg_simple_query(&mut client, "SELECT name FROM products WHERE id = 1").await;
+    assert_eq!(r1, r2);
+    assert_eq!(replica_queries.load(Ordering::SeqCst), 1);
+    assert_eq!(metrics.snapshot().cache_hits, 1);
+
+    // 3. UPDATE routes to Primary & triggers Zero-ETL Search Sync topic + epoch bump!
+    let _ =
+        send_pg_simple_query(&mut client, "UPDATE products SET name = 'New' WHERE id = 1").await;
+    assert_eq!(primary_queries.load(Ordering::SeqCst), 1);
+    assert_eq!(replica_queries.load(Ordering::SeqCst), 1);
+
+    let search_sync_ev = engine
+        .topic_consume(TenantId(1), "cdc.search.ft_products", "indexer", 0, 5)
+        .unwrap();
+    assert_eq!(search_sync_ev.len(), 1);
+    assert_eq!(
+        engine
+            .epoch_bump(TenantId(1), "search:ft_products")
+            .unwrap(),
+        2
+    );
 }

@@ -60,6 +60,9 @@ pub struct MysqlListenerConfig {
     /// Optional: push CDC events asynchronously to HTTP webhooks with HMAC-SHA256 signing, retry, and automatic DLQ.
     #[serde(default)]
     pub cdc_webhooks: Vec<crate::webhook_sink::WebhookSinkConfig>,
+    /// Optional: map SQL table names to QorKV BM25/Vector search index names for Zero-ETL epoch bump & search sync.
+    #[serde(default)]
+    pub cdc_search_indexes: HashMap<String, String>,
     /// Optional custom key prefix for cached queries (defaults to `<tenant>:mysql`).
     #[serde(default)]
     pub cache_key_prefix: Option<String>,

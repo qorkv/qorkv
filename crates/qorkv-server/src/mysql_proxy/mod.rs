@@ -1084,6 +1084,18 @@ fn publish_cdc_event(
         );
     }
 
+    if let Some(search_idx) = cfg.cdc_search_indexes.get(table) {
+        let _ = engine.epoch_bump(tenant_id, &format!("search:{search_idx}"));
+        let search_topic = format!("cdc.search.{search_idx}");
+        let _ = engine.topic_produce(
+            tenant_id,
+            &search_topic,
+            Some(table),
+            payload.as_bytes().to_vec(),
+            1,
+        );
+    }
+
     if cfg.cdc_stream {
         let stream_key = format!("{cdc_ns}:stream:{table}");
         let _ = engine.xadd(

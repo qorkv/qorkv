@@ -51,6 +51,21 @@ pub struct PgListenerConfig {
     /// Optional: push CDC events asynchronously to HTTP webhooks with HMAC-SHA256 signing, retry, and automatic DLQ.
     #[serde(default)]
     pub cdc_webhooks: Vec<crate::webhook_sink::WebhookSinkConfig>,
+    /// Optional: map SQL table names to QorKV BM25/Vector search index names for Zero-ETL epoch bump & search sync.
+    #[serde(default)]
+    pub cdc_search_indexes: HashMap<String, String>,
+    /// Optional list of PostgreSQL Read-Replica `host:port` endpoints for Read/Write Split (auto Primary failback).
+    #[serde(default)]
+    pub read_replicas: Vec<String>,
+    /// Optional PostgreSQL username for Read-Replica authentication (defaults to client's StartupMessage user).
+    #[serde(default)]
+    pub replica_user: Option<String>,
+    /// Optional PostgreSQL password for Read-Replica authentication.
+    #[serde(default)]
+    pub replica_password: Option<String>,
+    /// Optional PostgreSQL database for Read-Replica connection (defaults to client's StartupMessage database).
+    #[serde(default)]
+    pub replica_database: Option<String>,
     #[serde(default)]
     pub cache_key_prefix: Option<String>,
     #[serde(default)]
