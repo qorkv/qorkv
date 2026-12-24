@@ -156,6 +156,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         Arc::new(qorkv_server::mysql_proxy::metrics::MysqlProxyMetricsRegistry::default());
     let pg_metrics_registry =
         Arc::new(qorkv_server::pg_proxy::metrics::PgProxyMetricsRegistry::default());
+    let dynamic_route_registry =
+        Arc::new(qorkv_server::dynamic_routes::DynamicRouteRegistry::default());
 
     let base_mp_cfg = cfg.mysql_proxy.unwrap_or_default();
     let mysql_listeners = base_mp_cfg
@@ -178,10 +180,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             lcfg.exclude_tables,
             lcfg.cdc_tables
         );
-        let _ = qorkv_server::mysql_proxy::serve_mysql_proxy_listener(
+        let _ = qorkv_server::mysql_proxy::serve_mysql_proxy_listener_with_routes(
             Arc::clone(&engine),
             Arc::clone(&shared_broker),
             Arc::clone(&mysql_metrics_registry),
+            Arc::clone(&dynamic_route_registry),
             lcfg,
             tcp,
         )
@@ -209,10 +212,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             lcfg.exclude_tables,
             lcfg.cdc_tables
         );
-        let _ = qorkv_server::pg_proxy::serve_pg_proxy_listener(
+        let _ = qorkv_server::pg_proxy::serve_pg_proxy_listener_with_routes(
             Arc::clone(&engine),
             Arc::clone(&shared_broker),
             Arc::clone(&pg_metrics_registry),
+            Arc::clone(&dynamic_route_registry),
             lcfg,
             tcp,
         )
@@ -250,12 +254,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tls_acceptor,
         Arc::clone(&shared_guard),
     ));
-    tokio::spawn(qorkv_server::serve_metrics_listener_with_proxy_metrics(
+    tokio::spawn(qorkv_server::serve_metrics_listener_full(
         Arc::clone(&engine),
         metrics_listener,
         shared_guard,
         mysql_metrics_registry,
         pg_metrics_registry,
+        dynamic_route_registry,
     ));
 
     let _ = tokio::signal::ctrl_c().await;

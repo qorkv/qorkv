@@ -345,6 +345,7 @@ async fn mysql5_proxy_handshake_cache_invalidation_cdc_and_tx_passthrough() {
             cache_prepared_statements: true,
             slow_query_ms: 200,
             singleflight_wait_ms: 1500,
+            isolate_by_database: false,
         },
         proxy_listener,
     )
@@ -513,6 +514,7 @@ async fn mysql_proxy_v24_read_write_split_and_prepared_statement_cache() {
             cache_prepared_statements: true,
             slow_query_ms: 200,
             singleflight_wait_ms: 1500,
+            isolate_by_database: false,
         },
         proxy_listener,
     )
@@ -686,4 +688,172 @@ async fn mysql_proxy_v24_read_write_split_and_prepared_statement_cache() {
     assert!(prom.contains("qorkv_mysql_proxy_replica_reads_total{tenant=\"tenant_a\"} 1"));
     assert!(prom.contains("qorkv_mysql_proxy_stmt_cache_hits_total{tenant=\"tenant_a\"} 1"));
     assert!(prom.contains("qorkv_mysql_proxy_stmt_cache_misses_total{tenant=\"tenant_a\"} 2"));
+}
+
+#[tokio::test]
+async fn mysql_proxy_v210_dynamic_saas_multi_db_isolation_and_live_routes() {
+    use qorkv_server::dynamic_routes::{DynamicDbRoute, DynamicRouteRegistry};
+    use qorkv_server::mysql_proxy::packet::COM_INIT_DB;
+    use qorkv_server::mysql_proxy::serve_mysql_proxy_listener_with_routes;
+
+    let (mock_addr, mock_queries) = spawn_mock_mysql5().await;
+    let tmp_dir = TempDirGuard::new("qorkv_mysql_saas_test");
+    let engine = Arc::new(
+        QorkvEngine::new(EngineConfig {
+            shards: 8,
+            disk_dir: tmp_dir.path().to_path_buf(),
+            enable_wal: false,
+            tenants: vec![TenantConfig {
+                id: 1,
+                name: "saas_platform".into(),
+                token: "admin-secret-token".into(),
+                ram_limit_bytes: 16 * 1024 * 1024,
+                disk_limit_bytes: 32 * 1024 * 1024,
+                max_qps: 100_000,
+                encrypt_at_rest: false,
+                encryption_key_hex: None,
+                users: vec![],
+            }],
+        })
+        .unwrap(),
+    );
+
+    let broker = Arc::new(PubSubBroker::new());
+    let metrics_reg = Arc::new(MysqlProxyMetricsRegistry::default());
+    let routes = Arc::new(DynamicRouteRegistry::default());
+    let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = proxy_listener.local_addr().unwrap();
+
+    let metrics = serve_mysql_proxy_listener_with_routes(
+        Arc::clone(&engine),
+        Arc::clone(&broker),
+        Arc::clone(&metrics_reg),
+        Arc::clone(&routes),
+        MysqlListenerConfig {
+            name: Some("saas-shared-port".into()),
+            enabled: true,
+            tenant: "saas_platform".into(),
+            listen_addr: proxy_addr.to_string(),
+            upstream_addr: mock_addr,
+            cache_ttl_secs: 60,
+            max_cache_bytes: 2 * 1024 * 1024,
+            cacheable_tables: vec!["products".into()],
+            exclude_tables: vec![],
+            table_ttls: std::collections::HashMap::new(),
+            exclude_query_patterns: vec![],
+            cdc_tables: vec![],
+            cdc_stream: false,
+            cdc_topic: false,
+            cdc_topic_partitions: 4,
+            cdc_debezium_format: false,
+            cdc_webhooks: vec![],
+            cdc_search_indexes: std::collections::HashMap::new(),
+            cache_key_prefix: None,
+            cdc_channel_prefix: None,
+            read_replicas: vec![],
+            replica_user: None,
+            replica_password: None,
+            cache_prepared_statements: true,
+            slow_query_ms: 200,
+            singleflight_wait_ms: 1500,
+            isolate_by_database: true,
+        },
+        proxy_listener,
+    )
+    .await;
+
+    let mut client = TcpStream::connect(proxy_addr).await.unwrap();
+    let _ = read_packet(&mut client).await.unwrap().unwrap();
+    let mut auth = vec![0x0D, 0xA2, 0x00, 0x00];
+    auth.extend_from_slice(&[0u8; 28]);
+    auth.extend_from_slice(b"shop_user\0\0");
+    write_packet(
+        &mut client,
+        &MysqlPacket {
+            seq_id: 1,
+            payload: auth,
+        },
+    )
+    .await
+    .unwrap();
+    client.flush().await.unwrap();
+    let _ = read_packet(&mut client).await.unwrap().unwrap();
+
+    // Helper: send COM_INIT_DB (USE <db>)
+    let mut use_alpha = vec![COM_INIT_DB];
+    use_alpha.extend_from_slice(b"shop_alpha_db");
+    write_packet(
+        &mut client,
+        &MysqlPacket {
+            seq_id: 0,
+            payload: use_alpha,
+        },
+    )
+    .await
+    .unwrap();
+    client.flush().await.unwrap();
+    assert!(read_packet(&mut client).await.unwrap().unwrap().is_ok());
+
+    // 1. shop_alpha_db SELECT -> MISS, then HIT
+    let _ = send_com_query(&mut client, "SELECT id, name FROM products WHERE id = 1").await;
+    let _ = send_com_query(&mut client, "SELECT id, name FROM products WHERE id = 1").await;
+    assert_eq!(mock_queries.load(Ordering::SeqCst), 1);
+    assert_eq!(metrics.snapshot().cache_hits, 1);
+
+    // 2. Switch to shop_beta_db -> EXACT same SQL MUST MISS (zero cross-tenant DB cache bleed!)
+    let mut use_beta = vec![COM_INIT_DB];
+    use_beta.extend_from_slice(b"shop_beta_db");
+    write_packet(
+        &mut client,
+        &MysqlPacket {
+            seq_id: 0,
+            payload: use_beta,
+        },
+    )
+    .await
+    .unwrap();
+    client.flush().await.unwrap();
+    assert!(read_packet(&mut client).await.unwrap().unwrap().is_ok());
+
+    let _ = send_com_query(&mut client, "SELECT id, name FROM products WHERE id = 1").await;
+    assert_eq!(mock_queries.load(Ordering::SeqCst), 2);
+    assert_eq!(metrics.snapshot().cache_misses, 2);
+
+    // 3. Zero-restart dynamic route: register shop_gamma_db with custom table "vip_items"
+    routes
+        .upsert(
+            "saas_platform",
+            DynamicDbRoute {
+                database: "shop_gamma_db".into(),
+                plan: Some("enterprise".into()),
+                upstream_addr: None,
+                read_replicas: None,
+                cache_ttl_secs: Some(120),
+                cacheable_tables: Some(vec!["vip_items".into()]),
+                exclude_tables: None,
+                cdc_tables: None,
+                cdc_topic: None,
+            },
+        )
+        .unwrap();
+
+    let mut use_gamma = vec![COM_INIT_DB];
+    use_gamma.extend_from_slice(b"shop_gamma_db");
+    write_packet(
+        &mut client,
+        &MysqlPacket {
+            seq_id: 0,
+            payload: use_gamma,
+        },
+    )
+    .await
+    .unwrap();
+    client.flush().await.unwrap();
+    assert!(read_packet(&mut client).await.unwrap().unwrap().is_ok());
+
+    // vip_items was NOT in static config, but IS now cached dynamically with zero restart!
+    let _ = send_com_query(&mut client, "SELECT id, name FROM vip_items WHERE id = 9").await;
+    let _ = send_com_query(&mut client, "SELECT id, name FROM vip_items WHERE id = 9").await;
+    assert_eq!(mock_queries.load(Ordering::SeqCst), 3);
+    assert_eq!(metrics.snapshot().cache_hits, 2);
 }

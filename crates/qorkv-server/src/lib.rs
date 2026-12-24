@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod dynamic_routes;
 pub mod mysql_proxy;
 pub mod pg_proxy;
 pub mod pubsub;
@@ -72,6 +73,25 @@ pub async fn serve_metrics_listener_with_proxy_metrics(
     mysql_metrics: Arc<mysql_proxy::metrics::MysqlProxyMetricsRegistry>,
     pg_metrics: Arc<pg_proxy::metrics::PgProxyMetricsRegistry>,
 ) {
+    serve_metrics_listener_full(
+        engine,
+        listener,
+        guard,
+        mysql_metrics,
+        pg_metrics,
+        Arc::new(dynamic_routes::DynamicRouteRegistry::default()),
+    )
+    .await;
+}
+
+pub async fn serve_metrics_listener_full(
+    engine: Arc<QorkvEngine>,
+    listener: TcpListener,
+    guard: Arc<IpAuthGuard>,
+    mysql_metrics: Arc<mysql_proxy::metrics::MysqlProxyMetricsRegistry>,
+    pg_metrics: Arc<pg_proxy::metrics::PgProxyMetricsRegistry>,
+    route_registry: Arc<dynamic_routes::DynamicRouteRegistry>,
+) {
     let sem = Arc::new(Semaphore::new(DEFAULT_MAX_CONNECTIONS));
     loop {
         let (stream, addr) = match listener.accept().await {
@@ -90,9 +110,10 @@ pub async fn serve_metrics_listener_with_proxy_metrics(
         let g = Arc::clone(&guard);
         let mm = Arc::clone(&mysql_metrics);
         let pm = Arc::clone(&pg_metrics);
+        let rr = Arc::clone(&route_registry);
         tokio::spawn(async move {
             let _permit = permit;
-            let _ = studio::handle_http_connection(eng, g, mm, pm, addr.ip(), stream).await;
+            let _ = studio::handle_http_connection(eng, g, mm, pm, rr, addr.ip(), stream).await;
         });
     }
 }

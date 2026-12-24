@@ -24,6 +24,7 @@ pub async fn handle_http_connection(
     guard: Arc<IpAuthGuard>,
     mysql_metrics: Arc<crate::mysql_proxy::metrics::MysqlProxyMetricsRegistry>,
     pg_metrics: Arc<crate::pg_proxy::metrics::PgProxyMetricsRegistry>,
+    route_registry: Arc<crate::dynamic_routes::DynamicRouteRegistry>,
     peer_ip: IpAddr,
     mut stream: TcpStream,
 ) -> std::io::Result<()> {
@@ -93,6 +94,103 @@ pub async fn handle_http_connection(
                         json!({ "ok": false, "error": e.to_string() }).to_string(),
                     ),
                 },
+                Err((code, msg)) => (
+                    code,
+                    "application/json",
+                    json!({ "ok": false, "error": msg }).to_string(),
+                ),
+            }
+        }
+        ("GET", "/api/v1/proxy/routes") => {
+            match authenticate_http(&engine, &guard, peer_ip, &headers) {
+                Ok(principal) if !principal.can_run(Permission::Read) => (
+                    "403 Forbidden",
+                    "application/json",
+                    json!({ "ok": false, "error": "NOPERM read permission required" }).to_string(),
+                ),
+                Ok(principal) => {
+                    let tname = engine.tenant_name(principal.tenant).unwrap_or("");
+                    let routes = route_registry.list(tname);
+                    (
+                    "200 OK",
+                    "application/json",
+                    json!({ "ok": true, "tenant": tname, "count": routes.len(), "routes": routes })
+                        .to_string(),
+                )
+                }
+                Err((code, msg)) => (
+                    code,
+                    "application/json",
+                    json!({ "ok": false, "error": msg }).to_string(),
+                ),
+            }
+        }
+        ("POST", "/api/v1/proxy/routes") => {
+            match authenticate_http(&engine, &guard, peer_ip, &headers) {
+                Ok(principal) if !principal.can_run(Permission::Ops) => (
+                    "403 Forbidden",
+                    "application/json",
+                    json!({ "ok": false, "error": "NOPERM ops/admin permission required" })
+                        .to_string(),
+                ),
+                Ok(principal) => {
+                    let tname = engine.tenant_name(principal.tenant).unwrap_or("");
+                    match serde_json::from_str::<crate::dynamic_routes::DynamicDbRoute>(body) {
+                        Ok(route) => match route_registry.upsert(tname, route) {
+                            Ok(saved) => (
+                                "200 OK",
+                                "application/json",
+                                json!({ "ok": true, "route": saved }).to_string(),
+                            ),
+                            Err(e) => (
+                                "400 Bad Request",
+                                "application/json",
+                                json!({ "ok": false, "error": e }).to_string(),
+                            ),
+                        },
+                        Err(e) => (
+                            "400 Bad Request",
+                            "application/json",
+                            json!({ "ok": false, "error": format!("invalid route JSON: {e}") })
+                                .to_string(),
+                        ),
+                    }
+                }
+                Err((code, msg)) => (
+                    code,
+                    "application/json",
+                    json!({ "ok": false, "error": msg }).to_string(),
+                ),
+            }
+        }
+        ("DELETE", "/api/v1/proxy/routes") => {
+            match authenticate_http(&engine, &guard, peer_ip, &headers) {
+                Ok(principal) if !principal.can_run(Permission::Ops) => (
+                    "403 Forbidden",
+                    "application/json",
+                    json!({ "ok": false, "error": "NOPERM ops/admin permission required" })
+                        .to_string(),
+                ),
+                Ok(principal) => {
+                    let tname = engine.tenant_name(principal.tenant).unwrap_or("");
+                    let q = parse_query(query_str);
+                    let db = q.get("database").map(String::as_str).unwrap_or("");
+                    if db.is_empty() {
+                        (
+                            "400 Bad Request",
+                            "application/json",
+                            json!({ "ok": false, "error": "missing ?database=<name> parameter" })
+                                .to_string(),
+                        )
+                    } else {
+                        let removed = route_registry.remove(tname, db);
+                        (
+                            "200 OK",
+                            "application/json",
+                            json!({ "ok": true, "removed": removed, "database": db }).to_string(),
+                        )
+                    }
+                }
                 Err((code, msg)) => (
                     code,
                     "application/json",

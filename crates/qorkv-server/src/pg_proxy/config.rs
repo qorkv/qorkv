@@ -76,6 +76,10 @@ pub struct PgListenerConfig {
     /// Max wait in milliseconds for Singleflight followers during a cache stampede (default 1500ms).
     #[serde(default = "default_singleflight_wait_ms")]
     pub singleflight_wait_ms: u64,
+    /// Multi-Tenant SaaS mode: scope cache keys & CDC channels/topics by active StartupMessage database
+    /// so hundreds of SaaS databases share one `:5432` port with zero cross-database cache bleed.
+    #[serde(default)]
+    pub isolate_by_database: bool,
 }
 
 #[derive(Debug, Deserialize)]

@@ -12,6 +12,7 @@ pub mod packet;
 pub mod replica;
 pub mod sql_classifier;
 
+use crate::dynamic_routes::DynamicRouteRegistry;
 use crate::pubsub::PubSubBroker;
 use crate::singleflight::{FlightRole, SingleflightGroup};
 use config::MysqlListenerConfig;
@@ -45,6 +46,25 @@ pub async fn serve_mysql_proxy_listener(
     engine: Arc<QorkvEngine>,
     broker: Arc<PubSubBroker>,
     metrics_registry: Arc<MysqlProxyMetricsRegistry>,
+    cfg: MysqlListenerConfig,
+    listener: TcpListener,
+) -> Arc<MysqlProxyMetrics> {
+    serve_mysql_proxy_listener_with_routes(
+        engine,
+        broker,
+        metrics_registry,
+        Arc::new(DynamicRouteRegistry::default()),
+        cfg,
+        listener,
+    )
+    .await
+}
+
+pub async fn serve_mysql_proxy_listener_with_routes(
+    engine: Arc<QorkvEngine>,
+    broker: Arc<PubSubBroker>,
+    metrics_registry: Arc<MysqlProxyMetricsRegistry>,
+    route_registry: Arc<DynamicRouteRegistry>,
     cfg: MysqlListenerConfig,
     listener: TcpListener,
 ) -> Arc<MysqlProxyMetrics> {
@@ -82,8 +102,10 @@ pub async fn serve_mysql_proxy_listener(
             let c = Arc::clone(&cfg);
             let rr = Arc::clone(&replica_rr);
             let sf = Arc::clone(&singleflight);
+            let dr = Arc::clone(&route_registry);
             tokio::spawn(async move {
-                let _ = handle_mysql_connection(client, eng, brk, met, c, tenant_id, rr, sf).await;
+                let _ =
+                    handle_mysql_connection(client, eng, brk, met, c, tenant_id, rr, sf, dr).await;
             });
         }
     });
@@ -101,6 +123,7 @@ async fn handle_mysql_connection(
     tenant_id: TenantId,
     replica_rr: Arc<AtomicUsize>,
     singleflight: Arc<SingleflightGroup>,
+    route_registry: Arc<DynamicRouteRegistry>,
 ) -> io::Result<()> {
     let mut upstream = match TcpStream::connect(&cfg.upstream_addr).await {
         Ok(s) => {
@@ -431,6 +454,8 @@ async fn handle_mysql_connection(
 
         let sql = String::from_utf8_lossy(&cmd_pkt.payload[1..]).to_string();
         let kind = classify_sql(&sql);
+        let eff_cfg = resolve_effective_mysql_cfg(&cfg, &route_registry, current_db.as_deref());
+        let cache_ns = scoped_mysql_cache_ns(&eff_cfg, current_db.as_deref());
 
         match kind {
             SqlKind::TxBegin => {
@@ -465,10 +490,9 @@ async fn handle_mysql_connection(
                 normalized_sql,
                 tables,
             } if !in_transaction
-                && !cfg.is_query_excluded(&sql)
-                && tables.iter().all(|t| cfg.is_table_cacheable(t)) =>
+                && !eff_cfg.is_query_excluded(&sql)
+                && tables.iter().all(|t| eff_cfg.is_table_cacheable(t)) =>
             {
-                let cache_ns = cfg.cache_namespace();
                 let cache_key = query_cache_key(&cache_ns, &normalized_sql);
 
                 // 1. Read-Through Cache HIT check in QorKV Hot RAM
@@ -532,7 +556,7 @@ async fn handle_mysql_connection(
 
                 if let Some(captured) = outcome.captured_packets {
                     let encoded = encode_cached_packets(&captured);
-                    let ttl_secs = cfg.effective_ttl_secs(&tables);
+                    let ttl_secs = eff_cfg.effective_ttl_secs(&tables);
                     let ttl_ms = Some(ttl_secs.saturating_mul(1000));
                     if engine
                         .set(tenant_id, &cache_key, &encoded, ttl_ms, false)
@@ -562,14 +586,13 @@ async fn handle_mysql_connection(
 
                 // Only invalidate & emit CDC when MySQL confirmed OK (0x00)
                 if outcome.was_ok {
-                    let cache_ns = cfg.cache_namespace();
                     invalidate_table(&engine, tenant_id, &cache_ns, &table, &metrics);
-                    if cfg.is_table_cdc_enabled(&table) {
+                    if eff_cfg.is_table_cdc_enabled(&table) {
                         publish_cdc_event(
                             &engine,
                             &broker,
                             tenant_id,
-                            &cfg,
+                            &eff_cfg,
                             &table,
                             op,
                             outcome.affected_rows,
@@ -985,6 +1008,47 @@ async fn execute_read_with_replica_fallback(
         cfg.max_cache_bytes,
     )
     .await
+}
+
+fn resolve_effective_mysql_cfg(
+    base: &MysqlListenerConfig,
+    reg: &DynamicRouteRegistry,
+    current_db: Option<&str>,
+) -> MysqlListenerConfig {
+    let mut cfg = base.clone();
+    if let Some(db) = current_db.filter(|s| !s.is_empty()) {
+        if let Some(route) = reg.get(&base.tenant, db) {
+            if let Some(ttl) = route.cache_ttl_secs {
+                cfg.cache_ttl_secs = ttl;
+            }
+            if let Some(tables) = route.cacheable_tables {
+                cfg.cacheable_tables = tables;
+            }
+            if let Some(excl) = route.exclude_tables {
+                cfg.exclude_tables = excl;
+            }
+            if let Some(cdc) = route.cdc_tables {
+                cfg.cdc_tables = cdc;
+            }
+            if let Some(t) = route.cdc_topic {
+                cfg.cdc_topic = t;
+            }
+            if let Some(reps) = route.read_replicas {
+                cfg.read_replicas = reps;
+            }
+        }
+    }
+    cfg
+}
+
+fn scoped_mysql_cache_ns(cfg: &MysqlListenerConfig, current_db: Option<&str>) -> String {
+    let base = cfg.cache_namespace();
+    if cfg.isolate_by_database {
+        if let Some(db) = current_db.filter(|s| !s.is_empty()) {
+            return format!("{base}:{}", db.to_ascii_lowercase());
+        }
+    }
+    base
 }
 
 fn query_cache_key(cache_ns: &str, normalized_sql: &str) -> String {
