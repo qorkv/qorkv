@@ -1,12 +1,12 @@
-name: Publish APT & YUM Repository to GitHub Pages
+name: Publish APT, YUM & Helm Repository to GitHub Pages
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "GitHub Release tag to index (e.g. v1.0.0)"
+        description: "GitHub Release tag to index (e.g. v1.7.0)"
         required: true
-        default: "v1.0.0"
+        default: "v1.7.0"
 
 permissions:
   contents: read
@@ -15,12 +15,17 @@ permissions:
 
 jobs:
   publish-pages:
-    name: Build & Deploy APT/YUM Pages Repo
+    name: Build & Deploy APT/YUM/Helm Pages Repo
     runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Helm
+        uses: azure/setup-helm@v4
+
       - name: Download .deb and .rpm from GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -31,9 +36,9 @@ jobs:
       - name: Install dpkg-dev, apt-utils and createrepo-c
         run: sudo apt-get update && sudo apt-get install -y dpkg-dev apt-utils createrepo-c
 
-      - name: Build APT and YUM/DNF indexes
+      - name: Build APT, YUM/DNF and Helm Chart indexes
         run: |
-          mkdir -p site/apt/pool/main site/rpm
+          mkdir -p site/apt/pool/main site/rpm site/charts
           cp artifacts/*.deb site/apt/pool/main/ 2>/dev/null || true
           cp artifacts/*.rpm site/rpm/ 2>/dev/null || true
 
@@ -60,12 +65,16 @@ jobs:
 
           createrepo_c site/rpm
 
+          helm package packaging/helm/qorkv -d site/charts
+          helm repo index site/charts --url https://qorkv.github.io/qorkv/charts
+
           cat << 'EOF' > site/index.html
-          <!doctype html><html><head><meta charset="utf-8"><title>QorKV APT &amp; YUM Package Repository</title></head>
-          <body style="font-family:sans-serif;max-width:680px;margin:40px auto;line-height:1.6">
-          <h1>QorKV Official APT &amp; YUM Repository</h1>
-          <p>Debian / Ubuntu: <code>curl -fsSL https://qorkv.github.io/qorkv/apt/qorkv.list | sudo tee /etc/apt/sources.list.d/qorkv.list &amp;&amp; sudo apt-get update &amp;&amp; sudo apt-get install -y qorkv</code></p>
-          <p>RHEL / Rocky / Fedora: <code>sudo curl -fsSL https://qorkv.github.io/qorkv/rpm/qorkv.repo -o /etc/yum.repos.d/qorkv.repo &amp;&amp; sudo dnf install -y qorkv</code></p>
+          <!doctype html><html><head><meta charset="utf-8"><title>QorKV APT, YUM &amp; Helm Package Repository</title></head>
+          <body style="font-family:sans-serif;max-width:720px;margin:40px auto;line-height:1.6">
+          <h1>QorKV Official APT, YUM &amp; Helm Repository</h1>
+          <p><strong>Debian / Ubuntu (APT):</strong><br><code>curl -fsSL https://qorkv.github.io/qorkv/apt/qorkv.list | sudo tee /etc/apt/sources.list.d/qorkv.list &amp;&amp; sudo apt-get update &amp;&amp; sudo apt-get install -y qorkv</code></p>
+          <p><strong>RHEL / Rocky / Fedora (YUM/DNF):</strong><br><code>sudo curl -fsSL https://qorkv.github.io/qorkv/rpm/qorkv.repo -o /etc/yum.repos.d/qorkv.repo &amp;&amp; sudo dnf install -y qorkv</code></p>
+          <p><strong>Kubernetes (Helm):</strong><br><code>helm repo add qorkv https://qorkv.github.io/qorkv/charts &amp;&amp; helm repo update &amp;&amp; helm install qorkv qorkv/qorkv</code></p>
           <p><a href="https://qorkv.com">qorkv.com</a> · <a href="https://github.com/qorkv/qorkv">github.com/qorkv/qorkv</a></p>
           </body></html>
           EOF

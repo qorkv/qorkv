@@ -2,9 +2,10 @@ apiVersion: v2
 name: qorkv
 description: Zero-Trust Hybrid RAM + AES-256-GCM Warm Disk KV, SQL, Vector & Queue Engine in Safe Rust
 type: application
-version: 1.3.1
-appVersion: "1.3.1"
+version: 1.7.0
+appVersion: "1.7.0"
 home: https://qorkv.com
+icon: https://qorkv.com/assets/logo.svg
 sources:
   - https://github.com/qorkv/qorkv
 maintainers:
@@ -17,3 +18,11 @@ keywords:
   - rust
   - vector-search
   - multi-tenant
+annotations:
+  artifacthub.io/license: Apache-2.0
+  artifacthub.io/category: database
+  artifacthub.io/links: |
+    - name: Documentation
+      url: https://qorkv.com/docs
+    - name: Source Code
+      url: https://github.com/qorkv/qorkv
