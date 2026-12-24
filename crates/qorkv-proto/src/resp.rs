@@ -873,6 +873,80 @@ fn parse_args(args: Vec<Vec<u8>>) -> Result<Command, ProtoError> {
                 queue: as_str(&args[1])?,
             })
         }
+        "QOR.FT.ADD" => {
+            if args.len() != 4 {
+                return Err(ProtoError::WrongArity("QOR.FT.ADD".to_string()));
+            }
+            Ok(Command::QorFtAdd {
+                index: as_str(&args[1])?,
+                id: as_str(&args[2])?,
+                json: args[3].clone(),
+            })
+        }
+        "QOR.FT.DEL" => {
+            if args.len() != 3 {
+                return Err(ProtoError::WrongArity("QOR.FT.DEL".to_string()));
+            }
+            Ok(Command::QorFtDel {
+                index: as_str(&args[1])?,
+                id: as_str(&args[2])?,
+            })
+        }
+        "QOR.FT.SEARCH" => {
+            if args.len() < 3 {
+                return Err(ProtoError::WrongArity("QOR.FT.SEARCH".to_string()));
+            }
+            let mut options = Vec::with_capacity(args.len().saturating_sub(3));
+            for a in &args[3..] {
+                options.push(as_str(a)?);
+            }
+            Ok(Command::QorFtSearch {
+                index: as_str(&args[1])?,
+                query: as_str(&args[2])?,
+                options,
+            })
+        }
+        "QOR.FT.HYBRID" => {
+            if args.len() < 5 {
+                return Err(ProtoError::WrongArity("QOR.FT.HYBRID".to_string()));
+            }
+            let mut options = Vec::with_capacity(args.len().saturating_sub(5));
+            for a in &args[5..] {
+                options.push(as_str(a)?);
+            }
+            Ok(Command::QorFtHybrid {
+                index: as_str(&args[1])?,
+                query: as_str(&args[2])?,
+                vec_index: as_str(&args[3])?,
+                vector: as_str(&args[4])?,
+                options,
+            })
+        }
+        "QOR.FT.SUGGEST" => {
+            if args.len() < 3 || args.len() > 4 {
+                return Err(ProtoError::WrongArity("QOR.FT.SUGGEST".to_string()));
+            }
+            let limit = if args.len() == 4 {
+                as_str(&args[3])?
+                    .parse::<usize>()
+                    .map_err(|_| ProtoError::Malformed("invalid suggest limit".to_string()))?
+            } else {
+                10
+            };
+            Ok(Command::QorFtSuggest {
+                index: as_str(&args[1])?,
+                prefix: as_str(&args[2])?,
+                limit,
+            })
+        }
+        "QOR.FT.INFO" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("QOR.FT.INFO".to_string()));
+            }
+            Ok(Command::QorFtInfo {
+                index: as_str(&args[1])?,
+            })
+        }
         "SUBSCRIBE" => {
             if args.len() < 2 {
                 return Err(ProtoError::WrongArity("SUBSCRIBE".to_string()));

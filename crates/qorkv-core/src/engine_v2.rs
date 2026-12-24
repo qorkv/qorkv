@@ -388,6 +388,114 @@ impl QorkvEngine {
         Ok(store.info(index))
     }
 
+    pub fn ft_add(
+        &self,
+        tenant: TenantId,
+        index: &str,
+        id: &str,
+        json_bytes: &[u8],
+    ) -> Result<(), CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        rt.ops_total.fetch_add(1, Ordering::Relaxed);
+        let mut store = rt
+            .search
+            .write()
+            .map_err(|_| CoreError::Io(std::io::Error::other("search store lock poisoned")))?;
+        store.add_doc(index, id, json_bytes)
+    }
+
+    pub fn ft_del(&self, tenant: TenantId, index: &str, id: &str) -> Result<bool, CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        rt.ops_total.fetch_add(1, Ordering::Relaxed);
+        let mut store = rt
+            .search
+            .write()
+            .map_err(|_| CoreError::Io(std::io::Error::other("search store lock poisoned")))?;
+        Ok(store.del_doc(index, id))
+    }
+
+    pub fn ft_search(
+        &self,
+        tenant: TenantId,
+        index: &str,
+        query: &str,
+        opts: &crate::search::SearchOptions,
+    ) -> Result<Vec<u8>, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        rt.ops_total.fetch_add(1, Ordering::Relaxed);
+        let store = rt
+            .search
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("search store lock poisoned")))?;
+        let resp = store.search(index, query, opts);
+        serde_json::to_vec(&resp).map_err(|e| CoreError::Codec(e.to_string()))
+    }
+
+    pub fn ft_hybrid(
+        &self,
+        tenant: TenantId,
+        index: &str,
+        query: &str,
+        vec_index: &str,
+        raw_vector: &str,
+        opts: &crate::search::SearchOptions,
+    ) -> Result<Vec<u8>, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        rt.ops_total.fetch_add(1, Ordering::Relaxed);
+        let parsed_vec = crate::vector::parse_vector(raw_vector)?;
+        let top_k = if opts.limit == 0 {
+            50
+        } else {
+            (opts.limit * 4).clamp(20, 200)
+        };
+        let v_hits = {
+            let vstore = rt
+                .vectors
+                .read()
+                .map_err(|_| CoreError::Io(std::io::Error::other("vector store lock poisoned")))?;
+            vstore.search(vec_index, &parsed_vec, top_k)?
+        };
+        let store = rt
+            .search
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("search store lock poisoned")))?;
+        let resp = store.hybrid_search(index, query, opts, &v_hits);
+        serde_json::to_vec(&resp).map_err(|e| CoreError::Codec(e.to_string()))
+    }
+
+    pub fn ft_suggest(
+        &self,
+        tenant: TenantId,
+        index: &str,
+        prefix: &str,
+        limit: usize,
+    ) -> Result<Vec<String>, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        rt.ops_total.fetch_add(1, Ordering::Relaxed);
+        let store = rt
+            .search
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("search store lock poisoned")))?;
+        Ok(store.suggest(index, prefix, limit))
+    }
+
+    pub fn ft_info(&self, tenant: TenantId, index: &str) -> Result<(usize, usize), CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let store = rt
+            .search
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("search store lock poisoned")))?;
+        Ok(store.info(index))
+    }
+
     /// Rewrites live WarmDisk pointers for a tenant into a compacted slab file, reclaiming dead space.
     pub fn compact_tenant_disk(&self, tenant: TenantId) -> Result<(usize, usize), CoreError> {
         let rt = self.tenant_rt(tenant)?;

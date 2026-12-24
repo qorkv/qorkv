@@ -15,6 +15,7 @@ pub mod queue;
 pub mod ratelimit;
 pub mod replication;
 pub mod s3fifo;
+pub mod search;
 pub mod security;
 pub mod snapshot;
 pub mod ttl_buckets;

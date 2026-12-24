@@ -7,6 +7,7 @@ use crate::queue::{JobQueueStore, QueueJob};
 use crate::ratelimit::SlidingWindowRateLimiter;
 use crate::replication::{ReplEvent, ReplicationLog};
 use crate::s3fifo::S3Fifo;
+use crate::search::SearchStore;
 use crate::security::{AuthRegistry, TenantConfig, TenantId};
 use crate::snapshot::{SnapshotEntry, SnapshotStore};
 use crate::ttl_buckets::TtlBucketIndex;
@@ -73,6 +74,7 @@ pub(crate) struct TenantRuntime {
     pub(crate) sketch: Mutex<TinyLfuSketch>,
     pub(crate) docs: RwLock<DocStore>,
     pub(crate) vectors: RwLock<VectorStore>,
+    pub(crate) search: RwLock<SearchStore>,
     pub(crate) rate_limiter: Mutex<SlidingWindowRateLimiter>,
     pub(crate) queues: Mutex<JobQueueStore>,
 }
@@ -125,6 +127,7 @@ impl QorkvEngine {
                     sketch: Mutex::new(TinyLfuSketch::new()),
                     docs: RwLock::new(DocStore::default()),
                     vectors: RwLock::new(VectorStore::default()),
+                    search: RwLock::new(SearchStore::default()),
                     rate_limiter: Mutex::new(SlidingWindowRateLimiter::default()),
                     queues: Mutex::new(JobQueueStore::default()),
                 },

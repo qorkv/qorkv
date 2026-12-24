@@ -1121,6 +1121,86 @@ fn execute_command_with_broker(
                         Err(e) => Reply::Error(format!("ERR {e}")),
                     }
                 }
+                Command::QorFtAdd { index, id, json } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&index]) {
+                        return err;
+                    }
+                    match engine.ft_add(tid, &index, &id, &json) {
+                        Ok(()) => Reply::Simple("OK".to_string()),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorFtDel { index, id } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&index]) {
+                        return err;
+                    }
+                    match engine.ft_del(tid, &index, &id) {
+                        Ok(deleted) => Reply::Integer(if deleted { 1 } else { 0 }),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorFtSearch {
+                    index,
+                    query,
+                    options,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&index]) {
+                        return err;
+                    }
+                    let opts = parse_ft_options(&options);
+                    match engine.ft_search(tid, &index, &query, &opts) {
+                        Ok(json_bytes) => Reply::Bulk(json_bytes),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorFtHybrid {
+                    index,
+                    query,
+                    vec_index,
+                    vector,
+                    options,
+                } => {
+                    if let Some(err) =
+                        check_rbac(principal, Permission::Read, &[&index, &vec_index])
+                    {
+                        return err;
+                    }
+                    let opts = parse_ft_options(&options);
+                    match engine.ft_hybrid(tid, &index, &query, &vec_index, &vector, &opts) {
+                        Ok(json_bytes) => Reply::Bulk(json_bytes),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorFtSuggest {
+                    index,
+                    prefix,
+                    limit,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&index]) {
+                        return err;
+                    }
+                    match engine.ft_suggest(tid, &index, &prefix, limit) {
+                        Ok(items) => Reply::Array(
+                            items
+                                .into_iter()
+                                .map(|s| Reply::Bulk(s.into_bytes()))
+                                .collect(),
+                        ),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorFtInfo { index } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&index]) {
+                        return err;
+                    }
+                    match engine.ft_info(tid, &index) {
+                        Ok((docs, terms)) => Reply::Array(vec![
+                            Reply::Integer(docs as i64),
+                            Reply::Integer(terms as i64),
+                        ]),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
                 Command::QorAuditVerify => {
                     if let Some(err) = check_rbac(principal, Permission::Ops, &[]) {
                         engine.audit_record(
@@ -1405,8 +1485,84 @@ fn approx_cmd_bytes(c: &Command) -> usize {
         Command::VecSearch { index, vector, .. } => index.len() + vector.len() + 64,
         Command::Publish { channel, payload } => channel.len() + payload.len() + 64,
         Command::QorQueuePush { queue, payload, .. } => queue.len() + payload.len() + 64,
+        Command::QorFtAdd { index, id, json } => index.len() + id.len() + json.len() + 64,
+        Command::QorFtHybrid {
+            index,
+            query,
+            vec_index,
+            vector,
+            ..
+        } => index.len() + query.len() + vec_index.len() + vector.len() + 64,
         _ => 128,
     }
+}
+
+fn parse_ft_options(options: &[String]) -> qorkv_core::search::SearchOptions {
+    let mut opts = qorkv_core::search::SearchOptions::default();
+    let mut i = 0;
+    while i < options.len() {
+        let key = options[i].to_uppercase();
+        if i + 1 >= options.len() {
+            break;
+        }
+        let val = &options[i + 1];
+        match key.as_str() {
+            "LIMIT" => {
+                if let Ok(n) = val.parse::<usize>() {
+                    opts.limit = n;
+                }
+                i += 2;
+            }
+            "OFFSET" => {
+                if let Ok(n) = val.parse::<usize>() {
+                    opts.offset = n;
+                }
+                i += 2;
+            }
+            "FILTER" => {
+                if let Some((f, v)) = val.split_once('=') {
+                    opts.filters.push((f.to_string(), v.to_string()));
+                }
+                i += 2;
+            }
+            "RANGE" => {
+                if let Some((f, bounds)) = val.split_once(':') {
+                    if let Some((lo, hi)) = bounds.split_once("..") {
+                        let min_v = if lo.is_empty() {
+                            None
+                        } else {
+                            lo.parse::<f64>().ok()
+                        };
+                        let max_v = if hi.is_empty() {
+                            None
+                        } else {
+                            hi.parse::<f64>().ok()
+                        };
+                        opts.ranges.push((f.to_string(), min_v, max_v));
+                    }
+                }
+                i += 2;
+            }
+            "SORT" => {
+                if let Some((f, dir)) = val.split_once(':') {
+                    opts.sort_by = Some((f.to_string(), !dir.eq_ignore_ascii_case("desc")));
+                } else {
+                    opts.sort_by = Some((val.clone(), true));
+                }
+                i += 2;
+            }
+            "FACETS" => {
+                for f in val.split(',').filter(|s| !s.trim().is_empty()) {
+                    opts.facet_fields.push(f.trim().to_string());
+                }
+                i += 2;
+            }
+            _ => {
+                i += 1;
+            }
+        }
+    }
+    opts
 }
 
 /// Returns `(response, auth_failed)` so caller always updates `IpAuthGuard` accurately.

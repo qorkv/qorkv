@@ -182,6 +182,35 @@ pub enum Command {
     QorQueueInfo {
         queue: String,
     },
+    QorFtAdd {
+        index: String,
+        id: String,
+        json: Vec<u8>,
+    },
+    QorFtDel {
+        index: String,
+        id: String,
+    },
+    QorFtSearch {
+        index: String,
+        query: String,
+        options: Vec<String>,
+    },
+    QorFtHybrid {
+        index: String,
+        query: String,
+        vec_index: String,
+        vector: String,
+        options: Vec<String>,
+    },
+    QorFtSuggest {
+        index: String,
+        prefix: String,
+        limit: usize,
+    },
+    QorFtInfo {
+        index: String,
+    },
     QorAuditVerify,
     QorMetrics,
     QorHotKeys {
