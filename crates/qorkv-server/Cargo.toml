@@ -52,6 +52,7 @@ qorkv-proto = { path = "../qorkv-proto" }
 rmp-serde.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 tokio.workspace = true
 tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12", "logging"] }
 rustls-pemfile = "2"

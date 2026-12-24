@@ -39,6 +39,8 @@ struct ServerConfigFile {
     replication: Option<qorkv_server::replication_client::ReplicationConfig>,
     #[serde(default)]
     unix_socket: Option<PathBuf>,
+    #[serde(default)]
+    mysql_proxy: Option<qorkv_server::mysql_proxy::config::MysqlProxyConfig>,
     tenants: Vec<TenantConfig>,
 }
 
@@ -124,6 +126,36 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let shared_guard = Arc::new(qorkv_server::security_guard::IpAuthGuard::default());
+    let shared_broker = Arc::new(qorkv_server::pubsub::PubSubBroker::new());
+    let mysql_metrics_registry =
+        Arc::new(qorkv_server::mysql_proxy::metrics::MysqlProxyMetricsRegistry::default());
+
+    if let Some(mp_cfg) = cfg.mysql_proxy {
+        for lcfg in mp_cfg.listeners {
+            if !lcfg.enabled {
+                continue;
+            }
+            let tcp = TcpListener::bind(&lcfg.listen_addr).await?;
+            println!(
+                "QorKV MySQL Proxy listening: {} -> {} (tenant: {}, ttl: {}s, cache_tables: {:?}, cdc_tables: {:?})",
+                lcfg.listen_addr,
+                lcfg.upstream_addr,
+                lcfg.tenant,
+                lcfg.cache_ttl_secs,
+                lcfg.cacheable_tables,
+                lcfg.cdc_tables
+            );
+            let _ = qorkv_server::mysql_proxy::serve_mysql_proxy_listener(
+                Arc::clone(&engine),
+                Arc::clone(&shared_broker),
+                Arc::clone(&mysql_metrics_registry),
+                lcfg,
+                tcp,
+            )
+            .await;
+        }
+    }
+
     #[cfg(unix)]
     if let Some(sock_path) = cfg.unix_socket {
         let _ = std::fs::remove_file(&sock_path);
@@ -132,20 +164,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             "QorKV Unix Domain Socket listening: {}",
             sock_path.display()
         );
-        tokio::spawn(qorkv_server::serve_unix_resp_listener(
+        tokio::spawn(qorkv_server::serve_unix_resp_listener_with_broker(
             Arc::clone(&engine),
             unix_listener,
             Arc::clone(&shared_guard),
+            Arc::clone(&shared_broker),
         ));
     }
     #[cfg(not(unix))]
     let _ = cfg.unix_socket;
 
-    tokio::spawn(qorkv_server::serve_resp_listener_with_tls_and_guard(
+    tokio::spawn(qorkv_server::serve_resp_listener_with_broker(
         Arc::clone(&engine),
         resp_listener,
         tls_acceptor.clone(),
         Arc::clone(&shared_guard),
+        Arc::clone(&shared_broker),
     ));
     tokio::spawn(qorkv_server::serve_binary_listener_with_tls_and_guard(
         Arc::clone(&engine),
@@ -153,10 +187,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tls_acceptor,
         Arc::clone(&shared_guard),
     ));
-    tokio::spawn(qorkv_server::serve_metrics_listener_with_guard(
+    tokio::spawn(qorkv_server::serve_metrics_listener_with_mysql_metrics(
         Arc::clone(&engine),
         metrics_listener,
         shared_guard,
+        mysql_metrics_registry,
     ));
 
     let _ = tokio::signal::ctrl_c().await;

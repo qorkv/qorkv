@@ -22,6 +22,7 @@ struct CliRequest {
 pub async fn handle_http_connection(
     engine: Arc<QorkvEngine>,
     guard: Arc<IpAuthGuard>,
+    mysql_metrics: Arc<crate::mysql_proxy::metrics::MysqlProxyMetricsRegistry>,
     peer_ip: IpAddr,
     mut stream: TcpStream,
 ) -> std::io::Result<()> {
@@ -63,11 +64,13 @@ pub async fn handle_http_connection(
                 "text/plain; charset=utf-8",
                 "NOPERM read permission required\n".to_string(),
             ),
-            Ok(principal) => (
-                "200 OK",
-                "text/plain; version=0.0.4; charset=utf-8",
-                engine.prometheus_metrics_for_tenant(principal.tenant),
-            ),
+            Ok(principal) => {
+                let mut body = engine.prometheus_metrics_for_tenant(principal.tenant);
+                if let Some(tname) = engine.tenant_name(principal.tenant) {
+                    body.push_str(&mysql_metrics.render_prometheus_for_tenant(tname));
+                }
+                ("200 OK", "text/plain; version=0.0.4; charset=utf-8", body)
+            }
             Err((code, msg)) => (code, "text/plain; charset=utf-8", format!("{msg}\n")),
         },
         ("GET", "/api/v1/overview") => {

@@ -18,6 +18,18 @@ enable_wal = true
 # auth_token = "change-me-tenant-a-ops-token"
 # poll_interval_ms = 25
 
+# Optional Transparent MySQL 5.x–8.x / MariaDB Wire-Protocol Proxy (Read-Through Cache + Write-Through Pub/Sub CDC)
+# [mysql_proxy]
+#   [[mysql_proxy.listeners]]
+#   enabled = true
+#   tenant = "tenant_a"
+#   listen_addr = "127.0.0.1:3306"
+#   upstream_addr = "127.0.0.1:3307"
+#   cache_ttl_secs = 30
+#   cacheable_tables = ["products", "categories", "players", "rankings"]
+#   cdc_tables = ["orders", "players", "inventory"]
+#   cdc_stream = true # optional: also append CDC JSON events to <tenant>:cdc:stream:<table>
+
 [[tenants]]
 id = 1
 name = "tenant_a"

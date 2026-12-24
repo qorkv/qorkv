@@ -13,6 +13,7 @@
 - [Building QorKV from Source](#building-qorkv-from-source)
 - [Running QorKV](#running-qorkv)
 - [Configuration & TLS 1.3 / mTLS](#configuration--tls-13--mtls)
+- [MySQL 5.x–8.x / MariaDB Wire-Protocol Proxy & CDC](#mysql-5x8x--mariadb-wire-protocol-proxy--cdc)
 - [Supported Data Structures & Commands](#supported-data-structures--commands)
 - [Official Client SDKs](#official-client-sdks)
 - [Running Tests & Benchmarks](#running-tests--benchmarks)
@@ -117,6 +118,30 @@ cert_path = "/etc/qorkv/server.crt"
 key_path = "/etc/qorkv/server.key"
 # Optional: enforce strict mutual TLS (mTLS) client certificate verification
 client_ca_path = "/etc/qorkv/client-ca.crt"
+```
+
+---
+
+## MySQL 5.x–8.x / MariaDB Wire-Protocol Proxy & CDC
+
+QorKV includes an optional, `#![forbid(unsafe_code)]`, transparent **MySQL Wire-Protocol Proxy** supporting **MySQL 5.x** (including legacy `mysql_native_password`), **MySQL 8.x** (`caching_sha2_password`), and **MariaDB** without modifying a single line of application code:
+
+- **Fail-Open Passthrough:** `HandshakeV10` / auth negotiation, TLS upgrades, transactions (`BEGIN`/`START TRANSACTION`/`SET autocommit=0` → `COMMIT`/`ROLLBACK`), `CALL`, `LAST_INSERT_ID()`, `FOR UPDATE`, prepared statements (`COM_STMT_*`), `BLOB` columns, and oversized resultsets bypass the cache byte-for-byte directly to upstream MySQL.
+- **Selective Read-Through Cache:** Pure `SELECT` queries targeting whitelisted tables (`cacheable_tables`) are served directly from QorKV Hot RAM (`<tenant>:mysql:q:<sha256(sql)>`) with a table reverse index (`<tenant>:mysql:tbl:<table>`).
+- **Write-Through Invalidation & Real-Time CDC:** `INSERT`, `UPDATE`, `DELETE`, and `REPLACE` queries always execute on real MySQL first. Only after MySQL returns an `OK` packet does QorKV invalidate the table's cached queries and publish a JSON event (`{tenant, table, op, timestamp, affected_rows}`) to Pub/Sub channel `<tenant>:cdc:<table>` (and optionally durable stream `<tenant>:cdc:stream:<table>`).
+- **Multi-Tenant & Observable:** Configure multiple `[[mysql_proxy.listeners]]` per instance and monitor `qorkv_mysql_proxy_cache_hits_total`, `cache_misses`, `passthrough_queries`, `invalidations`, `cdc_published`, and `upstream_errors` on `/metrics`.
+
+```toml
+[[mysql_proxy.listeners]]
+enabled = true
+listen_addr = "127.0.0.1:3306"
+upstream_addr = "127.0.0.1:3307"
+tenant = "tenant_a"
+cache_ttl_secs = 30
+max_cache_bytes = 262144
+cacheable_tables = ["products", "categories", "players", "items", "cfg_*"]
+cdc_tables = ["orders", "players", "inventory"]
+cdc_stream = true
 ```
 
 ---

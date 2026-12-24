@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod mysql_proxy;
 pub mod pubsub;
 pub mod replication_client;
 pub mod security_guard;
@@ -36,6 +37,21 @@ pub async fn serve_metrics_listener_with_guard(
     listener: TcpListener,
     guard: Arc<IpAuthGuard>,
 ) {
+    serve_metrics_listener_with_mysql_metrics(
+        engine,
+        listener,
+        guard,
+        Arc::new(mysql_proxy::metrics::MysqlProxyMetricsRegistry::default()),
+    )
+    .await;
+}
+
+pub async fn serve_metrics_listener_with_mysql_metrics(
+    engine: Arc<QorkvEngine>,
+    listener: TcpListener,
+    guard: Arc<IpAuthGuard>,
+    mysql_metrics: Arc<mysql_proxy::metrics::MysqlProxyMetricsRegistry>,
+) {
     let sem = Arc::new(Semaphore::new(DEFAULT_MAX_CONNECTIONS));
     loop {
         let (stream, addr) = match listener.accept().await {
@@ -52,9 +68,10 @@ pub async fn serve_metrics_listener_with_guard(
         };
         let eng = Arc::clone(&engine);
         let g = Arc::clone(&guard);
+        let mm = Arc::clone(&mysql_metrics);
         tokio::spawn(async move {
             let _permit = permit;
-            let _ = studio::handle_http_connection(eng, g, addr.ip(), stream).await;
+            let _ = studio::handle_http_connection(eng, g, mm, addr.ip(), stream).await;
         });
     }
 }
@@ -76,8 +93,18 @@ pub async fn serve_unix_resp_listener(
     listener: tokio::net::UnixListener,
     guard: Arc<IpAuthGuard>,
 ) {
+    serve_unix_resp_listener_with_broker(engine, listener, guard, Arc::new(PubSubBroker::new()))
+        .await;
+}
+
+#[cfg(unix)]
+pub async fn serve_unix_resp_listener_with_broker(
+    engine: Arc<QorkvEngine>,
+    listener: tokio::net::UnixListener,
+    guard: Arc<IpAuthGuard>,
+    broker: Arc<PubSubBroker>,
+) {
     let sem = Arc::new(Semaphore::new(DEFAULT_MAX_CONNECTIONS));
-    let broker = Arc::new(PubSubBroker::new());
     let local_ip = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
     loop {
         let (stream, _) = match listener.accept().await {
@@ -116,8 +143,18 @@ pub async fn serve_resp_listener_with_tls_and_guard(
     tls: Option<TlsAcceptor>,
     guard: Arc<IpAuthGuard>,
 ) {
+    serve_resp_listener_with_broker(engine, listener, tls, guard, Arc::new(PubSubBroker::new()))
+        .await;
+}
+
+pub async fn serve_resp_listener_with_broker(
+    engine: Arc<QorkvEngine>,
+    listener: TcpListener,
+    tls: Option<TlsAcceptor>,
+    guard: Arc<IpAuthGuard>,
+    broker: Arc<PubSubBroker>,
+) {
     let sem = Arc::new(Semaphore::new(DEFAULT_MAX_CONNECTIONS));
-    let broker = Arc::new(PubSubBroker::new());
     loop {
         let (stream, addr) = match listener.accept().await {
             Ok(pair) => pair,

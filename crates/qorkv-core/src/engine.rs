@@ -294,6 +294,17 @@ impl QorkvEngine {
         self.tenants.keys().copied().collect()
     }
 
+    pub fn tenant_id_by_name(&self, name: &str) -> Option<TenantId> {
+        self.tenants
+            .iter()
+            .find(|(_, rt)| rt.name.eq_ignore_ascii_case(name))
+            .map(|(tid, _)| *tid)
+    }
+
+    pub fn tenant_name(&self, tid: TenantId) -> Option<&str> {
+        self.tenants.get(&tid).map(|rt| rt.name.as_str())
+    }
+
     pub fn audit_record(&self, tenant_id: u32, username: &str, action: &str, outcome: &str) {
         if let Some(audit) = &self.audit {
             let _ = audit.record(tenant_id, username, action, outcome);
