@@ -1,385 +1,1075 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>QorKV Studio — Zero-Trust Hybrid Data Console</title>
+<title>QorKV Studio — Zero-Trust Data &amp; Proxy Console</title>
 <style>
   :root {
-    color-scheme: dark;
-    --bg: #0e1116; --surface: #141922; --card: #171d27; --code: #0a0d12;
-    --border: rgba(148,163,184,0.16); --border-strong: rgba(148,163,184,0.3);
-    --text: #f8fafc; --muted: #94a3b8; --dim: #64748b;
-    --primary: #19e0cb; --primary-fg: #071316; --accent: #38bdf8;
-    --ok: #00d67f; --warn: #f59e0b; --danger: #fb7185;
-    --grad: linear-gradient(135deg, #19e0cb 0%, #0ea5e9 100%);
-    --radius: 12px;
+    color-scheme: light;
+    --nav-bg: #0c162d;
+    --nav-active-bg: rgba(255, 255, 255, 0.12);
+    --nav-text: #94a3b8;
+    --nav-active: #ffffff;
+    --subnav-bg: #ffffff;
+    --bg: #f5f7fb;
+    --card: #ffffff;
+    --code: #0f172a;
+    --border: #e5e9f2;
+    --border-strong: #cbd5e1;
+    --text: #0f172a;
+    --muted: #64748b;
+    --blue: #1d63ed;
+    --blue-soft: #dce8ff;
+    --cyan: #57c8d6;
+    --cyan-fg: #082032;
+    --teal: #00a896;
+    --amber: #d97706;
+    --crimson: #e11d48;
+    --chip-blue-bg: #e8f1ff;
+    --chip-blue-fg: #1d4ed8;
+    --chip-cyan-bg: #e0f5f8;
+    --chip-cyan-fg: #0e7490;
+    --chip-purple-bg: #f3e8ff;
+    --chip-purple-fg: #7e22ce;
+    --chip-amber-bg: #fef3c7;
+    --chip-amber-fg: #b45309;
+    --danger-soft: #fee2e2;
+    --shadow: 0 2px 10px rgba(15, 23, 42, 0.05);
     --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
     --sans: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
   }
-  html[data-theme="light"] {
-    color-scheme: light;
-    --bg: #f4f7f9; --surface: #ffffff; --card: #ffffff; --code: #0f172a;
-    --border: #e2e8f0; --border-strong: #cbd5e1;
-    --text: #0f172a; --muted: #475569; --dim: #64748b;
-    --primary: #007d88; --primary-fg: #ffffff; --accent: #0284c7;
-    --ok: #059669; --warn: #d97706; --danger: #dc2626;
-    --grad: linear-gradient(135deg, #007d88 0%, #0284c7 100%);
+  html[data-theme="dark"] {
+    color-scheme: dark;
+    --nav-bg: #080f1e;
+    --nav-active-bg: rgba(255, 255, 255, 0.14);
+    --nav-text: #94a3b8;
+    --nav-active: #ffffff;
+    --subnav-bg: #111b2e;
+    --bg: #0b1220;
+    --card: #131e33;
+    --code: #070d19;
+    --border: rgba(148, 163, 184, 0.16);
+    --border-strong: rgba(148, 163, 184, 0.28);
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --blue: #60a5fa;
+    --blue-soft: rgba(59, 130, 246, 0.2);
+    --cyan: #38bdf8;
+    --cyan-fg: #07131f;
+    --teal: #10b981;
+    --amber: #f59e0b;
+    --crimson: #fb7185;
+    --chip-blue-bg: rgba(59, 130, 246, 0.18);
+    --chip-blue-fg: #93c5fd;
+    --chip-cyan-bg: rgba(6, 182, 212, 0.18);
+    --chip-cyan-fg: #67e8f9;
+    --chip-purple-bg: rgba(168, 85, 247, 0.18);
+    --chip-purple-fg: #d8b4fe;
+    --chip-amber-bg: rgba(245, 158, 11, 0.18);
+    --chip-amber-fg: #fcd34d;
+    --danger-soft: rgba(244, 63, 94, 0.18);
+    --shadow: 0 4px 16px rgba(0, 0, 0, 0.35);
   }
   * { box-sizing: border-box; margin: 0; padding: 0; }
-  body { font-family: var(--sans); background: var(--bg); color: var(--text); min-height: 100vh; display: flex; }
+  body { font-family: var(--sans); background: var(--bg); color: var(--text); min-height: 100vh; display: flex; flex-direction: column; }
 
-  /* Sidebar */
-  .sidebar {
-    width: 248px; flex-shrink: 0; background: var(--surface); border-right: 1px solid var(--border);
-    display: flex; flex-direction: column; padding: 18px 14px; gap: 18px;
+  /* Top Dark Navy Navbar (Traefik 3.x style) */
+  .topnav {
+    background: var(--nav-bg);
+    color: var(--nav-text);
+    height: 58px;
+    padding: 0 28px;
+    display: flex;
+    align-items: stretch;
+    justify-content: space-between;
+    gap: 16px;
   }
-  .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; font-size: 16px; padding: 4px 8px; }
-  .brand-mark {
-    width: 30px; height: 30px; border-radius: 8px; background: var(--grad);
-    display: inline-flex; align-items: center; justify-content: center; color: var(--primary-fg); font-weight: 900; font-size: 14px;
-  }
-  .ver { font-family: var(--mono); font-size: 10px; padding: 2px 7px; border-radius: 999px; background: rgba(25,224,203,0.12); color: var(--primary); border: 1px solid rgba(25,224,203,0.3); }
-  .nav-group { display: flex; flex-direction: column; gap: 4px; }
-  .nav-title { font-family: var(--mono); font-size: 10px; text-transform: uppercase; letter-spacing: 0.08em; color: var(--dim); padding: 6px 10px; }
-  .nav-btn {
-    display: flex; align-items: center; gap: 10px; width: 100%; text-align: left;
-    background: transparent; border: 1px solid transparent; color: var(--muted);
-    padding: 9px 12px; border-radius: 9px; font-size: 13px; font-weight: 600; cursor: pointer;
-    transition: all 0.15s ease;
-  }
-  .nav-btn:hover { background: var(--bg); color: var(--text); }
-  .nav-btn.active { background: rgba(25,224,203,0.12); color: var(--primary); border-color: rgba(25,224,203,0.3); }
-  .sidebar-foot { margin-top: auto; padding: 12px; border-radius: 10px; background: var(--bg); border: 1px solid var(--border); font-size: 11px; color: var(--muted); }
-  .status-dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--dim); margin-right: 6px; }
-  .status-dot.ok { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+  .nav-left { display: flex; align-items: stretch; gap: 22px; min-width: 0; overflow-x: auto; }
+  .brand { display: flex; align-items: center; gap: 8px; color: #ffffff; text-decoration: none; font-weight: 800; font-size: 20px; letter-spacing: -0.02em; flex-shrink: 0; }
+  .brand-accent { color: var(--cyan); }
+  .brand-ver { font-size: 12px; font-weight: 500; color: #94a3b8; font-family: var(--mono); }
 
-  /* Main Workspace */
-  .workspace { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-  .topbar {
-    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-    padding: 14px 24px; background: var(--surface); border-bottom: 1px solid var(--border);
+  .primary-tabs { display: flex; align-items: stretch; gap: 2px; }
+  .ptab {
+    display: inline-flex; align-items: center; gap: 8px;
+    background: transparent; border: none; color: var(--nav-text);
+    padding: 0 16px; font-size: 13.5px; font-weight: 600;
+    cursor: pointer; white-space: nowrap; transition: color 0.15s, background 0.15s;
   }
-  .auth-bar { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .toolbar-right { display: flex; gap: 8px; align-items: center; }
+  .ptab:hover { color: #e2e8f0; background: rgba(255,255,255,0.06); }
+  .ptab.active { color: var(--nav-active); background: var(--nav-active-bg); }
+  .ptab svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 
-  input, textarea, select {
+  .nav-right { display: flex; align-items: center; gap: 14px; flex-shrink: 0; }
+  .btn-cta {
+    background: var(--cyan); color: var(--cyan-fg); border: none; border-radius: 7px;
+    padding: 8px 16px; font-size: 13px; font-weight: 700; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 7px; transition: filter 0.15s;
+  }
+  .btn-cta:hover { filter: brightness(1.06); }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: #475569; display: inline-block; }
+  .dot.ok { background: #059669; box-shadow: 0 0 0 3px rgba(5,150,105,0.28); }
+  .nav-util {
+    background: transparent; border: none; color: #cbd5e1; font-size: 13px; font-weight: 500;
+    display: inline-flex; align-items: center; gap: 6px; cursor: pointer; text-decoration: none;
+  }
+  .nav-util:hover { color: #ffffff; }
+  .nav-util svg { width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.8; }
+
+  /* Secondary Sub-Navigation Bar */
+  .subnav {
+    background: var(--subnav-bg);
+    border-bottom: 1px solid var(--border);
+    padding: 0 28px;
+    min-height: 48px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+  }
+  .subtabs { display: flex; align-items: center; gap: 22px; }
+  .stab {
+    background: transparent; border: none; color: var(--muted); font-size: 13.5px; font-weight: 600;
+    padding: 13px 2px; border-bottom: 2px solid transparent; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 7px;
+  }
+  .stab:hover { color: var(--text); }
+  .stab.active { color: var(--blue); border-bottom-color: var(--blue); }
+  .scount {
+    font-size: 11px; font-weight: 700; padding: 2px 7px; border-radius: 999px;
+    background: var(--bg); color: var(--muted);
+  }
+  .stab.active .scount { background: var(--blue-soft); color: var(--blue); }
+
+  /* Inline Auth Drawer */
+  .auth-drawer {
+    display: none; background: var(--subnav-bg); border-bottom: 1px solid var(--border);
+    padding: 12px 28px; align-items: center; gap: 10px; flex-wrap: wrap;
+  }
+  .auth-drawer.open { display: flex; }
+
+  /* Main Container */
+  .main { max-width: 1280px; width: 100%; margin: 0 auto; padding: 26px 24px 48px; display: flex; flex-direction: column; gap: 22px; }
+
+  /* Section Headings (Traefik Dashboard Style) */
+  .sec-head { display: flex; align-items: center; gap: 9px; font-size: 15px; font-weight: 700; color: var(--text); margin-bottom: 12px; }
+  .sec-head svg { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* Entrypoints Cards */
+  .ep-grid { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 16px; }
+  .ep-card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+    padding: 20px 14px; text-align: center; box-shadow: var(--shadow);
+    display: flex; flex-direction: column; gap: 8px;
+  }
+  .ep-label { font-size: 11.5px; font-weight: 700; letter-spacing: 0.06em; color: var(--muted); text-transform: uppercase; }
+  .ep-port { font-size: 30px; font-weight: 800; color: var(--text); letter-spacing: -0.02em; font-family: var(--sans); }
+
+  /* Donut Overview Cards (Traefik HTTP/TCP style) */
+  .donut-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 18px; }
+  .donut-card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+    padding: 18px 20px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 14px;
+  }
+  .donut-head { display: flex; align-items: center; justify-content: space-between; }
+  .donut-title { font-size: 14.5px; font-weight: 700; color: var(--text); }
+  .explore-btn {
+    background: transparent; border: none; color: var(--blue); font-size: 12.5px; font-weight: 600;
+    cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
+  }
+  .explore-btn:hover { text-decoration: underline; }
+  .donut-body { display: flex; align-items: center; gap: 22px; }
+  .donut-svg { width: 128px; height: 128px; flex-shrink: 0; }
+  .donut-legend { flex: 1; display: flex; flex-direction: column; gap: 11px; }
+  .legend-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  .legend-left { display: flex; align-items: center; gap: 9px; }
+  .legend-meta { display: flex; flex-direction: column; line-height: 1.15; }
+  .legend-name { font-size: 12.5px; font-weight: 600; color: var(--text); }
+  .legend-pct { font-size: 11.5px; color: var(--muted); }
+  .legend-num { font-size: 17px; font-weight: 800; color: var(--text); }
+
+  /* Square Status Icon (Traefik green check / amber / red) */
+  .st-ico {
+    width: 24px; height: 24px; border-radius: 6px; display: inline-flex;
+    align-items: center; justify-content: center; color: #ffffff; flex-shrink: 0;
+  }
+  .st-ico.ok { background: var(--teal); }
+  .st-ico.warn { background: var(--amber); }
+  .st-ico.err { background: var(--crimson); }
+  .st-ico svg { width: 14px; height: 14px; stroke: currentColor; fill: none; stroke-width: 2.3; stroke-linecap: round; stroke-linejoin: round; }
+
+  /* Filter Pills + Search Row */
+  .toolbar { display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap; }
+  .pills { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .pill {
+    background: transparent; border: none; color: var(--muted); font-size: 13px; font-weight: 600;
+    padding: 7px 14px; border-radius: 8px; cursor: pointer; transition: all 0.15s;
+  }
+  .pill:hover { color: var(--text); background: rgba(148,163,184,0.12); }
+  .pill.active { background: var(--blue-soft); color: var(--blue); }
+
+  .search-box { position: relative; display: inline-flex; align-items: center; }
+  .search-box input {
+    width: 240px; padding: 8px 34px 8px 13px; border-radius: 9px;
+    border: 1px solid var(--border-strong); background: var(--card); color: var(--text);
+    font-size: 13px; outline: none;
+  }
+  .search-box input:focus { border-color: var(--blue); }
+  .search-box svg {
+    position: absolute; right: 11px; width: 15px; height: 15px; stroke: var(--muted);
+    fill: none; stroke-width: 2; pointer-events: none;
+  }
+
+  /* Elevated Table Card + Traefik Pastel Chips */
+  .table-card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+    box-shadow: var(--shadow); overflow-x: auto;
+  }
+  table { width: 100%; border-collapse: collapse; font-size: 13px; }
+  th {
+    text-align: left; padding: 13px 16px; font-size: 12.5px; font-weight: 700;
+    color: var(--text); border-bottom: 1px solid var(--border); background: var(--card);
+    white-space: nowrap;
+  }
+  td { padding: 11px 16px; border-bottom: 1px solid var(--border); color: var(--text); vertical-align: middle; }
+  tr:last-child td { border-bottom: none; }
+  .empty-row { color: var(--muted); font-size: 13px; display: flex; align-items: center; gap: 8px; padding: 4px 0; }
+
+  .chip {
+    display: inline-flex; align-items: center; font-family: var(--mono); font-size: 12px;
+    font-weight: 600; padding: 3px 9px; border-radius: 6px; white-space: nowrap;
+  }
+  .chip-blue { background: var(--chip-blue-bg); color: var(--chip-blue-fg); }
+  .chip-cyan { background: var(--chip-cyan-bg); color: var(--chip-cyan-fg); }
+  .chip-purple { background: var(--chip-purple-bg); color: var(--chip-purple-fg); }
+  .chip-amber { background: var(--chip-amber-bg); color: var(--chip-amber-fg); }
+
+  /* Compact KPI Strip */
+  .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+  .kpi-card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+    padding: 16px 18px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 6px;
+  }
+  .kpi-label { font-size: 12px; font-weight: 600; color: var(--muted); }
+  .kpi-val { font-size: 22px; font-weight: 800; color: var(--text); }
+  .kpi-sub { font-size: 11.5px; color: var(--muted); }
+  .bar { height: 5px; border-radius: 999px; background: var(--bg); overflow: hidden; border: 1px solid var(--border); }
+  .bar > div { height: 100%; background: var(--teal); transition: width 0.25s; }
+
+  .panel-grid { display: grid; grid-template-columns: 1.3fr 1fr; gap: 18px; }
+  .form-card {
+    background: var(--card); border: 1px solid var(--border); border-radius: 10px;
+    padding: 18px; box-shadow: var(--shadow); display: flex; flex-direction: column; gap: 12px;
+  }
+  .form-card h3 { font-size: 14px; font-weight: 700; }
+  input.inp, textarea.inp {
     font-family: inherit; font-size: 13px; border-radius: 8px;
     border: 1px solid var(--border-strong); background: var(--bg); color: var(--text);
     padding: 8px 11px; outline: none;
   }
-  input:focus, textarea:focus { border-color: var(--primary); }
-  button.btn {
+  input.inp:focus, textarea.inp:focus { border-color: var(--blue); }
+  .btn {
     font-family: inherit; font-size: 13px; font-weight: 600; border-radius: 8px;
-    padding: 8px 14px; cursor: pointer; border: 1px solid transparent; transition: all 0.15s ease;
+    padding: 8px 14px; cursor: pointer; border: 1px solid var(--border-strong);
+    background: var(--card); color: var(--text);
   }
-  .btn-primary { background: var(--grad); color: var(--primary-fg); }
-  .btn-primary:hover { filter: brightness(1.06); }
-  .btn-sec { background: var(--bg); color: var(--text); border-color: var(--border-strong); }
-  .btn-sec:hover { border-color: var(--primary); color: var(--primary); }
-  .btn-danger { background: rgba(251,113,133,0.14); color: var(--danger); border-color: rgba(251,113,133,0.4); }
-  .btn-icon { width: 34px; height: 34px; padding: 0; display: inline-flex; align-items: center; justify-content: center; }
+  .btn:hover { border-color: var(--blue); color: var(--blue); }
+  .btn-primary { background: var(--blue); color: #ffffff; border-color: var(--blue); }
+  .btn-primary:hover { filter: brightness(1.08); color: #ffffff; }
+  .btn-danger { background: var(--danger-soft); color: var(--crimson); border-color: transparent; }
+  .row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 
-  .content { padding: 22px 24px 40px; display: flex; flex-direction: column; gap: 18px; max-width: 1440px; width: 100%; }
-  .kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 14px; }
-  .card {
-    background: var(--card); border: 1px solid var(--border); border-radius: var(--radius);
-    padding: 18px; display: flex; flex-direction: column; gap: 10px; min-width: 0;
+  pre.console {
+    background: var(--code); color: #cbd5e1; border-radius: 9px; padding: 14px;
+    font-family: var(--mono); font-size: 12px; line-height: 1.55; max-height: 300px;
+    overflow: auto; white-space: pre-wrap; word-break: break-word;
   }
-  .kpi-label { font-family: var(--mono); font-size: 11px; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
-  .kpi-val { font-size: 22px; font-weight: 800; color: var(--text); }
-  .kpi-sub { font-size: 12px; color: var(--dim); }
-  .bar { height: 7px; background: var(--bg); border-radius: 999px; overflow: hidden; border: 1px solid var(--border); }
-  .bar > div { height: 100%; background: var(--grad); transition: width 0.3s ease; }
-
-  .view { display: none; flex-direction: column; gap: 16px; }
+  .view { display: none; flex-direction: column; gap: 20px; }
   .view.active { display: flex; }
-  .grid-2 { display: grid; grid-template-columns: 1.35fr 1fr; gap: 16px; }
-  .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
-  .row-between { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
 
-  table { width: 100%; border-collapse: collapse; font-size: 13px; }
-  th, td { text-align: left; padding: 9px 10px; border-bottom: 1px solid var(--border); }
-  th { font-family: var(--mono); color: var(--primary); font-size: 11px; text-transform: uppercase; }
-  .badge { font-family: var(--mono); font-size: 11px; padding: 2px 8px; border-radius: 999px; font-weight: 600; background: var(--bg); color: var(--text); border: 1px solid var(--border); }
-  .b-lz4 { color: var(--ok); border-color: rgba(0,214,127,0.35); }
-  .b-warm_disk { color: var(--warn); border-color: rgba(245,158,11,0.35); }
-  .b-inline { color: var(--accent); border-color: rgba(56,189,248,0.35); }
-
-  pre {
-    background: var(--code); border: 1px solid var(--border); border-radius: 9px;
-    padding: 13px 15px; font-family: var(--mono); font-size: 12px; line-height: 1.6;
-    overflow: auto; max-height: 320px; color: #cbd5e1; white-space: pre-wrap; word-break: break-word;
-  }
-  @media(max-width: 980px) {
-    body { flex-direction: column; }
-    .sidebar { width: 100%; border-right: none; border-bottom: 1px solid var(--border); flex-direction: row; align-items: center; flex-wrap: wrap; }
-    .nav-group { flex-direction: row; flex-wrap: wrap; }
-    .nav-title, .sidebar-foot { display: none; }
+  @media (max-width: 1024px) {
+    .ep-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .donut-grid { grid-template-columns: 1fr; }
     .kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .grid-2 { grid-template-columns: 1fr; }
+    .panel-grid { grid-template-columns: 1fr; }
   }
-  @media(max-width: 600px) { .kpis { grid-template-columns: 1fr; } }
+  @media (max-width: 720px) {
+    .topnav, .subnav { padding: 0 14px; }
+    .ep-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .search-box input { width: 170px; }
+  }
 </style>
 </head>
 <body>
-  <aside class="sidebar">
-    <div class="brand">
-      <span class="brand-mark">Q</span>
-      <span>QorKV Studio</span>
-      <span class="ver">v1.2</span>
+  <!-- TOP NAVBAR -->
+  <header class="topnav">
+    <div class="nav-left">
+      <a class="brand" href="/studio">
+        <span>qor<span class="brand-accent">kv</span></span>
+        <span class="brand-ver">2.10.0</span>
+      </a>
+      <nav class="primary-tabs" aria-label="Primary">
+        <button type="button" class="ptab active" data-view="dashboard">
+          <svg viewBox="0 0 24 24"><path d="M3 9l9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
+          Dashboard
+        </button>
+        <button type="button" class="ptab" data-view="keys">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 0 0 18M12 3a14 14 0 0 1 0 18"/></svg>
+          KV
+        </button>
+        <button type="button" class="ptab" data-view="proxies">
+          <svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="6" rx="2"/><rect x="3" y="14" width="18" height="6" rx="2"/><line x1="7" y1="7" x2="7.01" y2="7"/><line x1="7" y1="17" x2="7.01" y2="17"/></svg>
+          DB Proxies
+        </button>
+        <button type="button" class="ptab" data-view="topics">
+          <svg viewBox="0 0 24 24"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+          Topics
+        </button>
+        <button type="button" class="ptab" data-view="routes">
+          <svg viewBox="0 0 24 24"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M8.5 8.5L15.5 15.5"/><circle cx="18" cy="6" r="3"/><path d="M8.5 6H15"/></svg>
+          SaaS Routes
+        </button>
+        <button type="button" class="ptab" data-view="cli">
+          <svg viewBox="0 0 24 24"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
+          CLI
+        </button>
+      </nav>
     </div>
-    <nav class="nav-group">
-      <div class="nav-title" data-en="Workspace" data-tr="Çalışma Alanı">Workspace</div>
-      <button type="button" class="nav-btn active" data-view="overview" data-en="Overview &amp; Keys" data-tr="Genel Bakış &amp; Anahtarlar">Overview &amp; Keys</button>
-      <button type="button" class="nav-btn" data-view="sql" data-en="SQL Document Query" data-tr="SQL Belge Sorgu">SQL Document Query</button>
-      <button type="button" class="nav-btn" data-view="vector" data-en="AI Vector Search" data-tr="AI Vektör Arama">AI Vector Search</button>
-      <button type="button" class="nav-btn" data-view="queue" data-en="Delayed Job Queue" data-tr="Gecikmeli İş Kuyruğu">Delayed Job Queue</button>
-      <button type="button" class="nav-btn" data-view="cli" data-en="Web CLI Console" data-tr="Web CLI Konsolu">Web CLI Console</button>
-    </nav>
-    <div class="sidebar-foot">
-      <div><span class="status-dot" id="connDot"></span><strong id="connLabel">Disconnected</strong></div>
-      <div id="roleLabel" style="margin-top:4px">Role: —</div>
+
+    <div class="nav-right">
+      <button type="button" class="btn-cta" id="authToggleBtn">
+        <span class="dot" id="connDot"></span>
+        <span id="connLabel">Connect Tenant</span>
+      </button>
+      <button type="button" class="nav-util" id="themeBtn">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 3v18a9 9 0 0 0 0-18z" fill="currentColor" stroke="none"/></svg>
+        <span id="themeLabel">Dark theme</span>
+      </button>
+      <a class="nav-util" href="https://qorkv.com/docs" target="_blank" rel="noopener noreferrer" title="QorKV Documentation">
+        <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><path d="M9.09 9a3 3 0 0 1 5.83 1c0 2-3 3-3 3"/><line x1="12" y1="17" x2="12.01" y2="17"/></svg>
+      </a>
     </div>
-  </aside>
+  </header>
 
-  <div class="workspace">
-    <header class="topbar">
-      <div class="auth-bar">
-        <input id="tenant" placeholder="Tenant (e.g. tenant_a)" value="tenant_a" style="width:160px">
-        <input id="token" type="password" placeholder="Tenant Token" style="width:200px" onkeydown="if(event.key==='Enter') connect()">
-        <button type="button" class="btn btn-primary" onclick="connect()" data-en="Connect" data-tr="Bağlan">Connect</button>
-        <button type="button" class="btn btn-sec" onclick="loadAll()" data-en="Refresh" data-tr="Yenile">Refresh</button>
-      </div>
-      <div class="toolbar-right">
-        <button type="button" class="btn btn-sec" id="langBtn" onclick="toggleLang()">TR</button>
-        <button type="button" class="btn btn-sec btn-icon" id="themeBtn" onclick="toggleTheme()" title="Toggle Light/Dark">☀</button>
-      </div>
-    </header>
-
-    <main class="content">
-      <div class="kpis">
-        <div class="card">
-          <div class="kpi-label" data-en="Hot RAM Tier" data-tr="Sıcak RAM Katmanı">Hot RAM Tier</div>
-          <div class="kpi-val" id="kRam">—</div>
-          <div class="bar"><div id="ramBar" style="width:0%"></div></div>
-        </div>
-        <div class="card">
-          <div class="kpi-label" data-en="Warm Disk Slab (AES-256)" data-tr="Warm Disk (AES-256)">Warm Disk Slab (AES-256)</div>
-          <div class="kpi-val" id="kDisk">—</div>
-          <div class="kpi-sub" id="kSpill">Spilled: 0 | Promoted: 0</div>
-        </div>
-        <div class="card">
-          <div class="kpi-label" data-en="Live Keys" data-tr="Aktif Anahtarlar">Live Keys</div>
-          <div class="kpi-val" id="kKeys">—</div>
-          <div class="kpi-sub" data-en="Tenant-isolated namespace" data-tr="Kiracı izole alan">Tenant-isolated namespace</div>
-        </div>
-        <div class="card">
-          <div class="kpi-label" data-en="Total Operations" data-tr="Toplam İşlem">Total Operations</div>
-          <div class="kpi-val" id="kOps">—</div>
-          <div class="kpi-sub" data-en="Zero-Trust audited" data-tr="Sıfır-Güven denetimli">Zero-Trust audited</div>
-        </div>
-      </div>
-
-      <!-- VIEW 1: Overview & Keys -->
-      <section class="view active" id="view-overview">
-        <div class="grid-2">
-          <div class="card">
-            <div class="row-between">
-              <strong data-en="Key &amp; Data Explorer" data-tr="Anahtar ve Veri Gezgini">Key &amp; Data Explorer</strong>
-              <div class="row">
-                <input id="prefix" placeholder="Prefix (e.g. item:)" oninput="loadKeys()" style="width:160px">
-                <button type="button" class="btn btn-sec" onclick="runCmd('QOR.COMPACT', 'inspector')" data-en="Compact Disk" data-tr="Diski Sıkıştır">Compact Disk</button>
-                <button type="button" class="btn btn-danger" onclick="if(confirm('Flush ONLY this tenant?')) runCmd('FLUSHDB', 'inspector')" data-en="Flush Tenant" data-tr="Kiracıyı Temizle">Flush Tenant</button>
-              </div>
-            </div>
-            <div style="overflow-x:auto">
-              <table>
-                <thead><tr><th>Key</th><th>Tier</th><th>RAM</th><th>TTL</th><th></th></tr></thead>
-                <tbody id="keyRows"><tr><td colspan="5" style="color:var(--muted)">Authenticate with your tenant token to inspect keys.</td></tr></tbody>
-              </table>
-            </div>
-            <pre id="inspector">Select "Inspect" on any key to preview value...</pre>
-          </div>
-          <div class="card">
-            <strong data-en="Hot Keys &amp; Big Keys (&gt;64 KiB)" data-tr="Sıcak &amp; Büyük Anahtarlar (&gt;64 KiB)">Hot Keys &amp; Big Keys (&gt;64 KiB)</strong>
-            <pre id="hotOut">—</pre>
-            <strong data-en="Quick Command" data-tr="Hızlı Komut">Quick Command</strong>
-            <div class="row">
-              <input id="quickCli" style="flex:1" placeholder='SET hello "qorkv" EX 300' onkeydown="if(event.key==='Enter') execQuick()">
-              <button type="button" class="btn btn-primary" onclick="execQuick()">Run</button>
-            </div>
-            <pre id="quickOut">Ready. Try: INFO, QOR.HOTKEYS 10, QOR.EPOCH.BUMP catalog</pre>
-          </div>
-        </div>
-      </section>
-
-      <!-- VIEW 2: SQL Doc Query -->
-      <section class="view" id="view-sql">
-        <div class="card">
-          <strong data-en="SQL Document Query Runner" data-tr="SQL Belge Sorgu Çalıştırıcısı">SQL Document Query Runner</strong>
-          <textarea id="sqlInput" rows="3">QOR.QUERY products WHERE price <= 500 ORDER BY price ASC LIMIT 10</textarea>
-          <div class="row">
-            <button type="button" class="btn btn-primary" onclick="runFromInput('sqlInput', 'sqlOut')" data-en="Execute Query" data-tr="Sorguyu Çalıştır">Execute Query</button>
-          </div>
-          <pre id="sqlOut">Results will appear here...</pre>
-        </div>
-      </section>
-
-      <!-- VIEW 3: AI Vector Search -->
-      <section class="view" id="view-vector">
-        <div class="card">
-          <strong data-en="Native AI Vector Search (Cosine Top-K)" data-tr="Yerel AI Vektör Arama (Cosine Top-K)">Native AI Vector Search (Cosine Top-K)</strong>
-          <input id="vecInput" value="VEC.SEARCH kb_index [0.91,0.12,0.39] 5">
-          <div class="row">
-            <button type="button" class="btn btn-primary" onclick="runFromInput('vecInput', 'vecOut')" data-en="Run Vector Search" data-tr="Vektör Araması Yap">Run Vector Search</button>
-          </div>
-          <pre id="vecOut">Vector Top-K matches will appear here...</pre>
-        </div>
-      </section>
-
-      <!-- VIEW 4: Delayed Job Queue -->
-      <section class="view" id="view-queue">
-        <div class="card">
-          <strong data-en="Delayed Job Queue &amp; Dead-Letter Inspector" data-tr="Gecikmeli İş Kuyruğu &amp; DLQ İzleyici">Delayed Job Queue &amp; Dead-Letter Inspector</strong>
-          <div class="row">
-            <input id="queueName" value="emails" placeholder="Queue name" style="width:180px">
-            <button type="button" class="btn btn-primary" onclick="inspectQueue()" data-en="Inspect Queue" data-tr="Kuyruğu İncele">Inspect Queue</button>
-            <button type="button" class="btn btn-sec" onclick="pushSampleJob()" data-en="Push Test Job (5s delay)" data-tr="Test İşi Ekle (5sn gecikme)">Push Test Job (5s delay)</button>
-          </div>
-          <pre id="queueOut">Enter a queue name and click Inspect Queue...</pre>
-        </div>
-      </section>
-
-      <!-- VIEW 5: Web CLI -->
-      <section class="view" id="view-cli">
-        <div class="card">
-          <strong data-en="Interactive Web CLI Console" data-tr="İnteraktif Web CLI Konsolu">Interactive Web CLI Console</strong>
-          <div class="row">
-            <input id="cliInput" style="flex:1" placeholder='e.g. INFO  |  QOR.QUEUE.INFO emails  |  QOR.EPOCH.BUMP pricing' onkeydown="if(event.key==='Enter') runFromInput('cliInput', 'cliOut')">
-            <button type="button" class="btn btn-primary" onclick="runFromInput('cliInput', 'cliOut')">Run</button>
-          </div>
-          <pre id="cliOut">Ready.</pre>
-        </div>
-      </section>
-    </main>
+  <!-- SECONDARY SUBNAV -->
+  <div class="subnav" id="subnavBar">
+    <div class="subtabs" id="subtabs"></div>
+    <div style="font-size:12px;color:var(--muted);font-family:var(--mono);" id="roleInfo">Not authenticated</div>
   </div>
 
+  <!-- COLLAPSIBLE AUTH DRAWER -->
+  <div class="auth-drawer open" id="authDrawer">
+    <input class="inp" id="tenant" value="tenant_a" placeholder="tenant[:user]" style="width:180px;">
+    <input class="inp" id="token" type="password" placeholder="Zero-Trust Bearer Token" style="width:280px;">
+    <button type="button" class="btn btn-primary" id="connectBtn">Authenticate</button>
+    <button type="button" class="btn" id="refreshBtn">Refresh</button>
+    <span id="authMsg" style="font-size:12px;color:var(--muted);"></span>
+  </div>
+
+  <!-- MAIN WORKSPACE -->
+  <main class="main">
+    <!-- 1. DASHBOARD VIEW -->
+    <section class="view active" id="view-dashboard">
+      <div>
+        <div class="sec-head">
+          <svg viewBox="0 0 24 24"><path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/><polyline points="10 17 15 12 10 7"/><line x1="15" y1="12" x2="3" y2="12"/></svg>
+          Entrypoints
+        </div>
+        <div class="ep-grid">
+          <div class="ep-card"><span class="ep-label">RESP</span><span class="ep-port">:6381</span></div>
+          <div class="ep-card"><span class="ep-label">BINARY</span><span class="ep-port">:6382</span></div>
+          <div class="ep-card"><span class="ep-label">MYSQL PROXY</span><span class="ep-port">:3306</span></div>
+          <div class="ep-card"><span class="ep-label">PG PROXY</span><span class="ep-port">:5432</span></div>
+          <div class="ep-card"><span class="ep-label">STUDIO</span><span class="ep-port">:9121</span></div>
+        </div>
+      </div>
+
+      <div>
+        <div class="sec-head">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3.6 9h16.8M3.6 15h16.8M12 3a14 14 0 0 0 0 18M12 3a14 14 0 0 1 0 18"/></svg>
+          Engine &amp; Proxy Health
+        </div>
+        <div class="donut-grid">
+          <div class="donut-card" id="donutKeysCard"></div>
+          <div class="donut-card" id="donutProxiesCard"></div>
+          <div class="donut-card" id="donutRoutesCard"></div>
+        </div>
+      </div>
+
+      <div class="kpis">
+        <div class="kpi-card">
+          <span class="kpi-label">Hot RAM Usage</span>
+          <span class="kpi-val" id="kpiRam">0 B</span>
+          <div class="bar"><div id="ramBar" style="width:0%"></div></div>
+          <span class="kpi-sub" id="kpiRamSub">Limit: —</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Warm AES-256-GCM Disk</span>
+          <span class="kpi-val" id="kpiDisk">0 B</span>
+          <span class="kpi-sub" id="kpiDiskSub">Limit: —</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Cache Hit Ratio</span>
+          <span class="kpi-val" id="kpiHit">0%</span>
+          <span class="kpi-sub" id="kpiHitSub">0 hits / 0 misses</span>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Active Keys</span>
+          <span class="kpi-val" id="kpiKeys">0</span>
+          <span class="kpi-sub">Zero-Trust Isolated</span>
+        </div>
+      </div>
+
+      <div class="table-card">
+        <table>
+          <thead>
+            <tr><th>Status</th><th>Hot Key</th><th>Tier</th><th>Access Count</th></tr>
+          </thead>
+          <tbody id="hotKeysBody">
+            <tr><td colspan="4"><div class="empty-row">&#9888; No data available — authenticate to load live telemetry</div></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 2. KV & KEYS VIEW -->
+    <section class="view" id="view-keys">
+      <div class="toolbar">
+        <div class="pills" id="keyFilterPills">
+          <button type="button" class="pill active" data-kfilter="all">All Status</button>
+          <button type="button" class="pill" data-kfilter="ram">Hot RAM</button>
+          <button type="button" class="pill" data-kfilter="disk">Warm Disk</button>
+        </div>
+        <div class="search-box">
+          <input id="keySearch" placeholder="Search prefix (e.g. cache:)">
+          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+        </div>
+      </div>
+
+      <div class="panel-grid">
+        <div class="table-card">
+          <table>
+            <thead><tr><th>Status</th><th>Key</th><th>Tier</th><th>Size</th><th>TTL</th></tr></thead>
+            <tbody id="keysBody">
+              <tr><td colspan="5"><div class="empty-row">&#9888; No data available</div></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="form-card">
+          <h3>Quick SET / DEL</h3>
+          <input class="inp" id="setKey" placeholder="Key (e.g. cache:product:42)">
+          <textarea class="inp" id="setVal" rows="3" placeholder="Value or JSON payload"></textarea>
+          <div class="row">
+            <input class="inp" id="setTtl" placeholder="TTL sec (optional)" style="width:140px;">
+            <button type="button" class="btn btn-primary" id="saveKeyBtn">SET Key</button>
+            <button type="button" class="btn btn-danger" id="delKeyBtn">DEL Key</button>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <!-- 3. DB PROXIES VIEW -->
+    <section class="view" id="view-proxies">
+      <div class="toolbar">
+        <div class="pills" id="proxyFilterPills">
+          <button type="button" class="pill active" data-pfilter="all">All Status</button>
+          <button type="button" class="pill" data-pfilter="ok">Success</button>
+          <button type="button" class="pill" data-pfilter="warn">Warnings</button>
+          <button type="button" class="pill" data-pfilter="err">Errors</button>
+        </div>
+        <button type="button" class="btn btn-primary" id="reloadProxiesBtn">Refresh Proxies</button>
+      </div>
+      <div class="table-card">
+        <table>
+          <thead>
+            <tr>
+              <th>Status</th>
+              <th>Engine</th>
+              <th>Cache Hits / Misses</th>
+              <th>Replica Reads / Fallbacks</th>
+              <th>Stampede Coalesced</th>
+              <th>Slow Queries</th>
+              <th>Invalidations / CDC</th>
+            </tr>
+          </thead>
+          <tbody id="proxiesBody">
+            <tr><td colspan="7"><div class="empty-row">&#9888; No data available</div></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 4. TOPICS & CDC VIEW -->
+    <section class="view" id="view-topics">
+      <div class="toolbar">
+        <div class="pills">
+          <button type="button" class="pill active">Embedded Topics (QOR.TOPIC.*)</button>
+        </div>
+        <div class="row">
+          <div class="search-box">
+            <input id="topicNameInput" value="cdc.tenant_a.products" placeholder="Topic name (e.g. orders)">
+            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+          </div>
+          <button type="button" class="btn btn-primary" id="inspectTopicBtn">Inspect Topic</button>
+        </div>
+      </div>
+      <div class="table-card">
+        <table>
+          <thead><tr><th>Status</th><th>Partition</th><th>Retained</th><th>Low Watermark</th><th>High Watermark</th></tr></thead>
+          <tbody id="topicsBody">
+            <tr><td colspan="5"><div class="empty-row">&#9888; No data available — enter a topic name and click Inspect</div></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- 5. SAAS ROUTES VIEW -->
+    <section class="view" id="view-routes">
+      <div class="toolbar">
+        <div class="pills">
+          <button type="button" class="pill active">All Status</button>
+          <button type="button" class="pill">Zero-Restart Live Routes</button>
+        </div>
+        <button type="button" class="btn" id="reloadRoutesBtn">Refresh Routes</button>
+      </div>
+      <div class="panel-grid">
+        <div class="table-card">
+          <table>
+            <thead><tr><th>Status</th><th>Database</th><th>Plan</th><th>TTL</th><th>Cacheable Tables</th><th>Action</th></tr></thead>
+            <tbody id="routesBody">
+              <tr><td colspan="6"><div class="empty-row">&#9888; No dynamic SaaS routes configured</div></td></tr>
+            </tbody>
+          </table>
+        </div>
+        <div class="form-card">
+          <h3>Add / Update Dynamic SaaS DB Route</h3>
+          <input class="inp" id="rtDb" placeholder="Database name (e.g. shop_101_db)">
+          <div class="row">
+            <input class="inp" id="rtPlan" placeholder="Plan (starter/pro)" style="flex:1;">
+            <input class="inp" id="rtTtl" placeholder="TTL sec (e.g. 60)" style="width:130px;">
+          </div>
+          <input class="inp" id="rtTables" placeholder="Cacheable tables (comma-sep: products,categories)">
+          <input class="inp" id="rtCdc" placeholder="CDC tables (comma-sep: orders,products)">
+          <button type="button" class="btn btn-primary" id="addRouteBtn">Save Live Route (Zero Restart)</button>
+        </div>
+      </div>
+    </section>
+
+    <!-- 6. CLI VIEW -->
+    <section class="view" id="view-cli">
+      <div class="form-card">
+        <h3>Interactive Zero-Trust RESP Console</h3>
+        <div class="row">
+          <input class="inp" id="cliInput" placeholder="e.g. QOR.TOPIC.INFO orders  |  PING  |  QOR.AUDIT.VERIFY" style="flex:1;">
+          <button type="button" class="btn btn-primary" id="runCliBtn">Execute</button>
+        </div>
+        <pre class="console" id="cliOutput">Ready. Authenticate above, then execute any permitted RESP command.</pre>
+      </div>
+    </section>
+  </main>
+
 <script>
-let lang = localStorage.getItem('qorkv_studio_lang') || 'en';
-let theme = localStorage.getItem('qorkv_studio_theme') || 'dark';
-
-function applyPrefs() {
-  document.documentElement.setAttribute('data-theme', theme);
-  document.getElementById('themeBtn').textContent = theme === 'dark' ? '☀' : '☾';
-  document.getElementById('langBtn').textContent = lang === 'en' ? 'TR' : 'EN';
-  document.querySelectorAll('[data-en][data-tr]').forEach(el => {
-    el.textContent = el.getAttribute('data-' + lang);
-  });
-}
-function toggleTheme() { theme = theme === 'dark' ? 'light' : 'dark'; localStorage.setItem('qorkv_studio_theme', theme); applyPrefs(); }
-function toggleLang() { lang = lang === 'en' ? 'tr' : 'en'; localStorage.setItem('qorkv_studio_lang', lang); applyPrefs(); }
-applyPrefs();
-
-document.querySelectorAll('.nav-btn').forEach(btn => {
-  btn.addEventListener('click', () => {
-    document.querySelectorAll('.nav-btn').forEach(b => b.classList.toggle('active', b === btn));
-    document.querySelectorAll('.view').forEach(v => v.classList.toggle('active', v.id === 'view-' + btn.dataset.view));
-  });
-});
-
-function hdrs() {
-  return {
-    'X-QorKV-Tenant': document.getElementById('tenant').value.trim(),
-    'X-QorKV-Token': document.getElementById('token').value.trim(),
-    'Content-Type': 'application/json'
+(function() {
+  var SVG_NS = 'http://www.w3.org/2000/svg';
+  var state = {
+    view: 'dashboard',
+    keyFilter: 'all',
+    proxyFilter: 'all',
+    cachedKeys: [],
+    cachedProxies: [],
+    cachedRoutes: [],
+    counts: { keys: 0, proxies: 0, routes: 0 }
   };
-}
-function fmtBytes(b) {
-  if (b > 1048576) return (b / 1048576).toFixed(2) + ' MiB';
-  if (b > 1024) return (b / 1024).toFixed(1) + ' KiB';
-  return b + ' B';
-}
-async function connect() { await loadAll(); }
-async function loadAll() {
-  const r = await fetch('/api/v1/overview', { headers: hdrs() });
-  const j = await r.json();
-  if (!j.ok) {
-    document.getElementById('connDot').className = 'status-dot';
-    document.getElementById('connLabel').textContent = 'Auth Error';
-    document.getElementById('quickOut').textContent = 'Auth error: ' + j.error;
-    return;
+
+  function el(tag, text, cls) {
+    var n = document.createElement(tag);
+    if (cls) n.className = cls;
+    if (text !== undefined && text !== null) n.textContent = String(text);
+    return n;
   }
-  const d = j.data;
-  document.getElementById('connDot').className = 'status-dot ok';
-  document.getElementById('connLabel').textContent = document.getElementById('tenant').value.trim();
-  document.getElementById('roleLabel').textContent = 'Role: ' + (j.role || 'Admin') + (j.username ? ' (' + j.username + ')' : '');
-  document.getElementById('kRam').textContent = fmtBytes(d.ram_bytes) + ' / ' + fmtBytes(d.ram_limit_bytes);
-  const pct = d.ram_limit_bytes > 0 ? Math.min(100, (d.ram_bytes / d.ram_limit_bytes) * 100) : 0;
-  document.getElementById('ramBar').style.width = pct.toFixed(1) + '%';
-  document.getElementById('kDisk').textContent = fmtBytes(d.disk_bytes);
-  document.getElementById('kSpill').textContent = 'Spilled: ' + d.spilled_keys + ' | Promoted: ' + d.promoted_keys;
-  document.getElementById('kKeys').textContent = d.keys;
-  document.getElementById('kOps').textContent = d.ops_total;
-  document.getElementById('hotOut').textContent = JSON.stringify({ hot_keys: d.top_hot_keys, big_keys: d.big_keys }, null, 2);
-  await loadKeys();
-}
-async function loadKeys() {
-  const p = encodeURIComponent(document.getElementById('prefix').value.trim());
-  const r = await fetch('/api/v1/keys?limit=100&prefix=' + p, { headers: hdrs() });
-  const j = await r.json();
-  if (!j.ok) return;
-  const tb = document.getElementById('keyRows');
-  tb.textContent = '';
-  if (!j.keys.length) {
-    const tr = document.createElement('tr');
-    const td = document.createElement('td');
-    td.colSpan = 5; td.style.color = 'var(--muted)'; td.textContent = 'No keys found.';
-    tr.appendChild(td); tb.appendChild(tr); return;
+
+  function svgEl(tag, attrs) {
+    var n = document.createElementNS(SVG_NS, tag);
+    Object.keys(attrs || {}).forEach(function(k) { n.setAttribute(k, String(attrs[k])); });
+    return n;
   }
-  for (const k of j.keys) {
-    const tr = document.createElement('tr');
-    const tdKey = document.createElement('td'); tdKey.textContent = k.key;
-    const tdTier = document.createElement('td');
-    const sp = document.createElement('span'); sp.className = 'badge b-' + k.storage; sp.textContent = k.storage;
-    tdTier.appendChild(sp);
-    const tdRam = document.createElement('td'); tdRam.textContent = fmtBytes(k.ram_bytes);
-    const tdTtl = document.createElement('td'); tdTtl.textContent = k.ttl_secs >= 0 ? (k.ttl_secs + 's') : '∞';
-    const tdAct = document.createElement('td');
-    const btn = document.createElement('button'); btn.type = 'button'; btn.className = 'btn btn-sec'; btn.textContent = 'Inspect';
-    btn.addEventListener('click', () => inspectKey(k.key));
-    tdAct.appendChild(btn);
-    tr.append(tdKey, tdTier, tdRam, tdTtl, tdAct);
-    tb.appendChild(tr);
+
+  function clearNode(node) {
+    while (node.firstChild) node.removeChild(node.firstChild);
   }
-}
-async function inspectKey(key) {
-  const r = await fetch('/api/v1/key?name=' + encodeURIComponent(key), { headers: hdrs() });
-  const j = await r.json();
-  document.getElementById('inspector').textContent = j.ok ? (key + ' =\n' + j.value) : ('Error: ' + j.error);
-}
-async function runCmd(cmd, outId) {
-  const r = await fetch('/api/v1/cli', { method: 'POST', headers: hdrs(), body: JSON.stringify({ command: cmd }) });
-  const j = await r.json();
-  document.getElementById(outId).textContent = j.ok ? (typeof j.result === 'string' ? j.result : JSON.stringify(j.result, null, 2)) : ('Error: ' + j.error);
-  await loadAll();
-}
-function execQuick() {
-  const v = document.getElementById('quickCli').value.trim();
-  if (v) runCmd(v, 'quickOut');
-}
-function runFromInput(inId, outId) {
-  const v = document.getElementById(inId).value.trim();
-  if (v) runCmd(v, outId);
-}
-function inspectQueue() {
-  const q = document.getElementById('queueName').value.trim() || 'emails';
-  runCmd('QOR.QUEUE.INFO ' + q, 'queueOut');
-}
-function pushSampleJob() {
-  const q = document.getElementById('queueName').value.trim() || 'emails';
-  runCmd('QOR.QUEUE.PUSH ' + q + ' {"source":"studio","ts":' + Date.now() + '} DELAY 5 RETRIES 3', 'queueOut');
-}
+
+  function statusIcon(kind) {
+    var wrap = el('span', '', 'st-ico ' + kind);
+    var s = svgEl('svg', { viewBox: '0 0 24 24' });
+    if (kind === 'ok') {
+      s.appendChild(svgEl('circle', { cx: 12, cy: 12, r: 9 }));
+      s.appendChild(svgEl('polyline', { points: '8.5 12.5 11 15 15.5 9.5' }));
+    } else if (kind === 'warn') {
+      s.appendChild(svgEl('circle', { cx: 12, cy: 12, r: 9 }));
+      s.appendChild(svgEl('line', { x1: 12, y1: 8, x2: 12, y2: 12.5 }));
+      s.appendChild(svgEl('line', { x1: 12, y1: 16, x2: 12.01, y2: 16 }));
+    } else {
+      s.appendChild(svgEl('path', { d: 'M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z' }));
+      s.appendChild(svgEl('line', { x1: 12, y1: 9, x2: 12, y2: 13 }));
+      s.appendChild(svgEl('line', { x1: 12, y1: 17, x2: 12.01, y2: 17 }));
+    }
+    wrap.appendChild(s);
+    return wrap;
+  }
+
+  function renderDonutCard(containerId, title, targetView, okCount, warnCount, errCount) {
+    var card = document.getElementById(containerId);
+    if (!card) return;
+    clearNode(card);
+    var total = okCount + warnCount + errCount;
+    var okPct = total ? Math.round((okCount / total) * 100) : 100;
+    var warnPct = total ? Math.round((warnCount / total) * 100) : 0;
+    var errPct = total ? Math.max(0, 100 - okPct - warnPct) : 0;
+
+    var head = el('div', '', 'donut-head');
+    head.appendChild(el('span', title, 'donut-title'));
+    var exp = el('button', 'Explore \u2192', 'explore-btn');
+    exp.type = 'button';
+    exp.addEventListener('click', function() { switchView(targetView); });
+    head.appendChild(exp);
+    card.appendChild(head);
+
+    var body = el('div', '', 'donut-body');
+    var svg = svgEl('svg', { viewBox: '0 0 120 120', class: 'donut-svg' });
+    var r = 42;
+    var circ = 2 * Math.PI * r;
+    svg.appendChild(svgEl('circle', {
+      cx: 60, cy: 60, r: r, fill: 'none', stroke: 'var(--border)', 'stroke-width': 22
+    }));
+
+    var segs = total === 0
+      ? [{ pct: 100, color: 'var(--teal)' }]
+      : [
+          { pct: okPct, color: 'var(--teal)' },
+          { pct: warnPct, color: 'var(--amber)' },
+          { pct: errPct, color: 'var(--crimson)' }
+        ];
+
+    var offset = 0;
+    segs.forEach(function(seg) {
+      if (seg.pct <= 0) return;
+      var len = (seg.pct / 100) * circ;
+      svg.appendChild(svgEl('circle', {
+        cx: 60, cy: 60, r: r, fill: 'none', stroke: seg.color,
+        'stroke-width': 22,
+        'stroke-dasharray': len.toFixed(2) + ' ' + (circ - len).toFixed(2),
+        'stroke-dashoffset': (-offset).toFixed(2),
+        transform: 'rotate(-90 60 60)'
+      }));
+      offset += len;
+    });
+    body.appendChild(svg);
+
+    var legend = el('div', '', 'donut-legend');
+    [
+      { kind: 'ok', label: 'Success', pct: okPct + '%', count: okCount },
+      { kind: 'warn', label: 'Warnings', pct: warnPct + '%', count: warnCount },
+      { kind: 'err', label: 'Errors', pct: errPct + '%', count: errCount }
+    ].forEach(function(item) {
+      var row = el('div', '', 'legend-row');
+      var left = el('div', '', 'legend-left');
+      left.appendChild(statusIcon(item.kind));
+      var meta = el('div', '', 'legend-meta');
+      meta.appendChild(el('span', item.label, 'legend-name'));
+      meta.appendChild(el('span', item.pct, 'legend-pct'));
+      left.appendChild(meta);
+      row.appendChild(left);
+      row.appendChild(el('span', item.count, 'legend-num'));
+      legend.appendChild(row);
+    });
+    body.appendChild(legend);
+    card.appendChild(body);
+  }
+
+  function setEmptyRow(tbody, cols, msg) {
+    clearNode(tbody);
+    var tr = document.createElement('tr');
+    var td = document.createElement('td');
+    td.colSpan = cols;
+    td.appendChild(el('div', '\u26A0 ' + msg, 'empty-row'));
+    tr.appendChild(td);
+    tbody.appendChild(tr);
+  }
+
+  function fmtBytes(b) {
+    b = Number(b || 0);
+    if (b < 1024) return b + ' B';
+    if (b < 1048576) return (b / 1024).toFixed(1) + ' KiB';
+    return (b / 1048576).toFixed(2) + ' MiB';
+  }
+
+  function headers() {
+    return {
+      'X-QorKV-Tenant': document.getElementById('tenant').value.trim(),
+      'X-QorKV-Token': document.getElementById('token').value.trim(),
+      'Content-Type': 'application/json'
+    };
+  }
+
+  async function api(method, path, body) {
+    var opts = { method: method, headers: headers() };
+    if (body !== undefined) opts.body = JSON.stringify(body);
+    var res = await fetch(path, opts);
+    return await res.json();
+  }
+
+  function renderSubnav(view) {
+    var box = document.getElementById('subtabs');
+    clearNode(box);
+    var map = {
+      dashboard: [{ label: 'Cluster Overview' }, { label: 'Entrypoints', count: 5 }],
+      keys: [{ label: 'KV Keys', count: state.counts.keys }, { label: 'Quick Editor' }],
+      proxies: [{ label: 'SQL Proxy Services', count: state.counts.proxies }, { label: 'Singleflight & Slow Queries' }],
+      topics: [{ label: 'Partitioned Topics' }, { label: 'Consumer Lag & DLQ' }],
+      routes: [{ label: 'Dynamic SaaS Routes', count: state.counts.routes }, { label: 'Zero-Restart Provisioning' }],
+      cli: [{ label: 'RESP Console' }]
+    };
+    (map[view] || []).forEach(function(item, idx) {
+      var b = el('button', '', 'stab' + (idx === 0 ? ' active' : ''));
+      b.type = 'button';
+      b.appendChild(el('span', item.label));
+      if (item.count !== undefined) b.appendChild(el('span', item.count, 'scount'));
+      box.appendChild(b);
+    });
+  }
+
+  function switchView(view) {
+    state.view = view;
+    document.querySelectorAll('.ptab').forEach(function(b) {
+      b.classList.toggle('active', b.getAttribute('data-view') === view);
+    });
+    document.querySelectorAll('.view').forEach(function(v) {
+      v.classList.toggle('active', v.id === 'view-' + view);
+    });
+    renderSubnav(view);
+    if (document.getElementById('token').value.trim()) {
+      if (view === 'proxies') loadProxies();
+      if (view === 'routes') loadRoutes();
+      if (view === 'keys') loadKeys();
+    }
+  }
+
+  async function loadOverview() {
+    var msg = document.getElementById('authMsg');
+    try {
+      var r = await api('GET', '/api/v1/overview');
+      if (!r.ok) {
+        msg.textContent = r.error || 'Authentication failed';
+        document.getElementById('connDot').classList.remove('ok');
+        return;
+      }
+      var d = r.data || {};
+      document.getElementById('connDot').classList.add('ok');
+      document.getElementById('connLabel').textContent = (r.username || 'Connected');
+      document.getElementById('roleInfo').textContent = 'Role: ' + (r.role || 'admin') + ' | User: ' + (r.username || 'admin');
+      msg.textContent = 'Authenticated';
+      document.getElementById('authDrawer').classList.remove('open');
+
+      document.getElementById('kpiRam').textContent = fmtBytes(d.ram_bytes);
+      var pct = d.ram_limit_bytes ? Math.min(100, Math.round((d.ram_bytes / d.ram_limit_bytes) * 100)) : 0;
+      document.getElementById('ramBar').style.width = pct + '%';
+      document.getElementById('kpiRamSub').textContent = 'Limit: ' + fmtBytes(d.ram_limit_bytes) + ' (' + pct + '%)';
+      document.getElementById('kpiDisk').textContent = fmtBytes(d.disk_bytes);
+      document.getElementById('kpiDiskSub').textContent = 'Limit: ' + fmtBytes(d.disk_limit_bytes);
+      var totalOps = (d.hits || 0) + (d.misses || 0);
+      var hitPct = totalOps ? ((d.hits / totalOps) * 100).toFixed(1) : '0.0';
+      document.getElementById('kpiHit').textContent = hitPct + '%';
+      document.getElementById('kpiHitSub').textContent = (d.hits || 0) + ' hits / ' + (d.misses || 0) + ' misses';
+      document.getElementById('kpiKeys').textContent = String(d.key_count || 0);
+
+      var hb = document.getElementById('hotKeysBody');
+      var hot = d.top_hot_keys || [];
+      if (!hot.length) {
+        setEmptyRow(hb, 4, 'No hot keys recorded yet');
+      } else {
+        clearNode(hb);
+        hot.forEach(function(item) {
+          var tr = document.createElement('tr');
+          var tdSt = document.createElement('td');
+          tdSt.appendChild(statusIcon('ok'));
+          tr.appendChild(tdSt);
+          var tdKey = document.createElement('td');
+          tdKey.appendChild(el('span', item[0], 'chip chip-blue'));
+          tr.appendChild(tdKey);
+          var tdT = document.createElement('td');
+          tdT.appendChild(el('span', 'hot_ram', 'chip chip-cyan'));
+          tr.appendChild(tdT);
+          var tdC = document.createElement('td');
+          tdC.appendChild(el('span', item[1], 'chip chip-purple'));
+          tr.appendChild(tdC);
+          hb.appendChild(tr);
+        });
+      }
+      loadKeys();
+      loadProxies();
+      loadRoutes();
+    } catch (e) {
+      msg.textContent = 'Connection error: ' + e.message;
+    }
+  }
+
+  function renderKeysTable() {
+    var kb = document.getElementById('keysBody');
+    var list = state.cachedKeys.filter(function(k) {
+      if (state.keyFilter === 'ram') return k.tier !== 'warm_disk';
+      if (state.keyFilter === 'disk') return k.tier === 'warm_disk';
+      return true;
+    });
+    var ramCnt = state.cachedKeys.filter(function(k) { return k.tier !== 'warm_disk'; }).length;
+    var diskCnt = state.cachedKeys.length - ramCnt;
+    renderDonutCard('donutKeysCard', 'KV Keys', 'keys', ramCnt, diskCnt, 0);
+
+    if (!list.length) {
+      setEmptyRow(kb, 5, 'No data available');
+      return;
+    }
+    clearNode(kb);
+    list.forEach(function(k) {
+      var tr = document.createElement('tr');
+      var tdS = document.createElement('td');
+      tdS.appendChild(statusIcon(k.tier === 'warm_disk' ? 'warn' : 'ok'));
+      tr.appendChild(tdS);
+      var tdK = document.createElement('td');
+      tdK.appendChild(el('span', k.key, 'chip chip-blue'));
+      tr.appendChild(tdK);
+      var tdTier = document.createElement('td');
+      tdTier.appendChild(el('span', k.tier || 'hot_ram', 'chip ' + (k.tier === 'warm_disk' ? 'chip-amber' : 'chip-cyan')));
+      tr.appendChild(tdTier);
+      var tdSz = document.createElement('td');
+      tdSz.appendChild(el('span', fmtBytes(k.bytes), 'chip chip-purple'));
+      tr.appendChild(tdSz);
+      var tdTtl = document.createElement('td');
+      tdTtl.appendChild(el('span', k.ttl_secs == null ? 'no-ttl' : k.ttl_secs + 's', 'chip chip-amber'));
+      tr.appendChild(tdTtl);
+      kb.appendChild(tr);
+    });
+  }
+
+  async function loadKeys() {
+    var prefix = encodeURIComponent(document.getElementById('keySearch').value.trim());
+    var r = await api('GET', '/api/v1/keys?prefix=' + prefix + '&limit=100');
+    if (r.ok && Array.isArray(r.keys)) {
+      state.cachedKeys = r.keys;
+      state.counts.keys = r.keys.length;
+      renderSubnav(state.view);
+      renderKeysTable();
+    }
+  }
+
+  function renderProxiesTable() {
+    var pb = document.getElementById('proxiesBody');
+    var okC = 0, warnC = 0, errC = 0;
+    state.cachedProxies.forEach(function(entry) {
+      var m = entry.m;
+      if (m.upstream_errors > 0) errC++;
+      else if (m.slow_queries > 0 || m.replica_fallbacks > 0) warnC++;
+      else okC++;
+    });
+    renderDonutCard('donutProxiesCard', 'DB Proxies', 'proxies', okC, warnC, errC);
+
+    var filtered = state.cachedProxies.filter(function(entry) {
+      var m = entry.m;
+      var kind = m.upstream_errors > 0 ? 'err' : (m.slow_queries > 0 || m.replica_fallbacks > 0 ? 'warn' : 'ok');
+      return state.proxyFilter === 'all' || state.proxyFilter === kind;
+    });
+    if (!filtered.length) {
+      setEmptyRow(pb, 7, 'No active SQL proxy listeners matching filter');
+      return;
+    }
+    clearNode(pb);
+    filtered.forEach(function(entry) {
+      var m = entry.m;
+      var kind = m.upstream_errors > 0 ? 'err' : (m.slow_queries > 0 || m.replica_fallbacks > 0 ? 'warn' : 'ok');
+      var tr = document.createElement('tr');
+      var tdS = document.createElement('td');
+      tdS.appendChild(statusIcon(kind));
+      tr.appendChild(tdS);
+      var tdE = document.createElement('td');
+      tdE.appendChild(el('span', entry.name, 'chip chip-blue'));
+      tr.appendChild(tdE);
+      var tdH = document.createElement('td');
+      tdH.appendChild(el('span', m.cache_hits + ' / ' + m.cache_misses, 'chip chip-cyan'));
+      tr.appendChild(tdH);
+      var tdR = document.createElement('td');
+      tdR.appendChild(el('span', m.replica_reads + ' / ' + m.replica_fallbacks, 'chip chip-purple'));
+      tr.appendChild(tdR);
+      tr.appendChild(el('td', m.stampede_coalesced));
+      var tdSl = document.createElement('td');
+      tdSl.appendChild(el('span', m.slow_queries, 'chip chip-amber'));
+      tr.appendChild(tdSl);
+      tr.appendChild(el('td', m.invalidations + ' / ' + m.cdc_published));
+      pb.appendChild(tr);
+    });
+  }
+
+  async function loadProxies() {
+    var r = await api('GET', '/api/v1/proxies');
+    if (!r.ok) return;
+    var rows = [];
+    if (r.mysql) rows.push({ name: 'mysql@proxy', m: r.mysql });
+    if (r.postgres) rows.push({ name: 'postgres@proxy', m: r.postgres });
+    state.cachedProxies = rows;
+    state.counts.proxies = rows.length;
+    renderSubnav(state.view);
+    renderProxiesTable();
+  }
+
+  async function inspectTopic() {
+    var name = document.getElementById('topicNameInput').value.trim();
+    var tb = document.getElementById('topicsBody');
+    if (!name) return;
+    var r = await api('GET', '/api/v1/topics?name=' + encodeURIComponent(name));
+    if (!r.ok || !r.data || !r.data.exists) {
+      setEmptyRow(tb, 5, 'Topic "' + name + '" not found or empty');
+      return;
+    }
+    clearNode(tb);
+    (r.data.partitions || []).forEach(function(p) {
+      var tr = document.createElement('tr');
+      var tdS = document.createElement('td');
+      tdS.appendChild(statusIcon('ok'));
+      tr.appendChild(tdS);
+      var tdP = document.createElement('td');
+      tdP.appendChild(el('span', 'partition-' + p.partition, 'chip chip-blue'));
+      tr.appendChild(tdP);
+      var tdRet = document.createElement('td');
+      tdRet.appendChild(el('span', p.retained, 'chip chip-cyan'));
+      tr.appendChild(tdRet);
+      tr.appendChild(el('td', p.low_watermark));
+      tr.appendChild(el('td', p.high_watermark));
+      tb.appendChild(tr);
+    });
+  }
+
+  async function loadRoutes() {
+    var rb = document.getElementById('routesBody');
+    var r = await api('GET', '/api/v1/proxy/routes');
+    var routes = (r.ok && Array.isArray(r.routes)) ? r.routes : [];
+    state.cachedRoutes = routes;
+    state.counts.routes = routes.length;
+    renderSubnav(state.view);
+    renderDonutCard('donutRoutesCard', 'SaaS Routes', 'routes', routes.length, 0, 0);
+
+    if (!routes.length) {
+      setEmptyRow(rb, 6, 'No dynamic SaaS routes configured');
+      return;
+    }
+    clearNode(rb);
+    routes.forEach(function(rt) {
+      var tr = document.createElement('tr');
+      var tdS = document.createElement('td');
+      tdS.appendChild(statusIcon('ok'));
+      tr.appendChild(tdS);
+      var tdDb = document.createElement('td');
+      tdDb.appendChild(el('span', rt.database, 'chip chip-purple'));
+      tr.appendChild(tdDb);
+      var tdPl = document.createElement('td');
+      tdPl.appendChild(el('span', rt.plan || 'default', 'chip chip-amber'));
+      tr.appendChild(tdPl);
+      var tdTtl = document.createElement('td');
+      tdTtl.appendChild(el('span', rt.cache_ttl_secs ? rt.cache_ttl_secs + 's' : 'inherit', 'chip chip-cyan'));
+      tr.appendChild(tdTtl);
+      var tdTbl = document.createElement('td');
+      tdTbl.appendChild(el('span', (rt.cacheable_tables || []).join(', ') || '*', 'chip chip-blue'));
+      tr.appendChild(tdTbl);
+      var tdA = document.createElement('td');
+      var delBtn = el('button', 'Delete', 'btn btn-danger');
+      delBtn.type = 'button';
+      delBtn.addEventListener('click', async function() {
+        await api('DELETE', '/api/v1/proxy/routes?database=' + encodeURIComponent(rt.database));
+        loadRoutes();
+      });
+      tdA.appendChild(delBtn);
+      tr.appendChild(tdA);
+      rb.appendChild(tr);
+    });
+  }
+
+  document.querySelectorAll('.ptab').forEach(function(b) {
+    b.addEventListener('click', function() { switchView(b.getAttribute('data-view')); });
+  });
+  document.querySelectorAll('#keyFilterPills .pill').forEach(function(p) {
+    p.addEventListener('click', function() {
+      document.querySelectorAll('#keyFilterPills .pill').forEach(function(x) { x.classList.remove('active'); });
+      p.classList.add('active');
+      state.keyFilter = p.getAttribute('data-kfilter');
+      renderKeysTable();
+    });
+  });
+  document.querySelectorAll('#proxyFilterPills .pill').forEach(function(p) {
+    p.addEventListener('click', function() {
+      document.querySelectorAll('#proxyFilterPills .pill').forEach(function(x) { x.classList.remove('active'); });
+      p.classList.add('active');
+      state.proxyFilter = p.getAttribute('data-pfilter');
+      renderProxiesTable();
+    });
+  });
+
+  document.getElementById('authToggleBtn').addEventListener('click', function() {
+    document.getElementById('authDrawer').classList.toggle('open');
+  });
+  document.getElementById('themeBtn').addEventListener('click', function() {
+    var cur = document.documentElement.getAttribute('data-theme') === 'dark' ? 'light' : 'dark';
+    document.documentElement.setAttribute('data-theme', cur);
+    document.getElementById('themeLabel').textContent = cur === 'dark' ? 'Light theme' : 'Dark theme';
+  });
+  document.getElementById('connectBtn').addEventListener('click', loadOverview);
+  document.getElementById('refreshBtn').addEventListener('click', loadOverview);
+  document.getElementById('keySearch').addEventListener('keyup', function(e) { if (e.key === 'Enter') loadKeys(); });
+  document.getElementById('reloadProxiesBtn').addEventListener('click', loadProxies);
+  document.getElementById('inspectTopicBtn').addEventListener('click', inspectTopic);
+  document.getElementById('reloadRoutesBtn').addEventListener('click', loadRoutes);
+
+  document.getElementById('saveKeyBtn').addEventListener('click', async function() {
+    var k = document.getElementById('setKey').value.trim();
+    var v = document.getElementById('setVal').value;
+    var ttl = document.getElementById('setTtl').value.trim();
+    if (!k) return;
+    var cmd = 'SET ' + k + ' ' + JSON.stringify(v) + (ttl ? ' EX ' + ttl : '');
+    await api('POST', '/api/v1/cli', { command: cmd });
+    loadKeys();
+  });
+  document.getElementById('delKeyBtn').addEventListener('click', async function() {
+    var k = document.getElementById('setKey').value.trim();
+    if (!k) return;
+    await api('POST', '/api/v1/cli', { command: 'DEL ' + k });
+    loadKeys();
+  });
+  document.getElementById('addRouteBtn').addEventListener('click', async function() {
+    var db = document.getElementById('rtDb').value.trim();
+    if (!db) return;
+    var tables = document.getElementById('rtTables').value.split(',').map(function(s) { return s.trim(); }).filter(Boolean);
+    var cdc = document.getElementById('rtCdc').value.split(',').map(function(s) { return s.trim(); }).filter(Boolean);
+    var ttlRaw = parseInt(document.getElementById('rtTtl').value.trim(), 10);
+    await api('POST', '/api/v1/proxy/routes', {
+      database: db,
+      plan: document.getElementById('rtPlan').value.trim() || null,
+      cache_ttl_secs: isNaN(ttlRaw) ? null : ttlRaw,
+      cacheable_tables: tables.length ? tables : null,
+      cdc_tables: cdc.length ? cdc : null,
+      cdc_topic: cdc.length > 0
+    });
+    loadRoutes();
+  });
+  document.getElementById('runCliBtn').addEventListener('click', async function() {
+    var cmd = document.getElementById('cliInput').value.trim();
+    if (!cmd) return;
+    var r = await api('POST', '/api/v1/cli', { command: cmd });
+    document.getElementById('cliOutput').textContent = JSON.stringify(r, null, 2);
+  });
+
+  renderSubnav('dashboard');
+  renderDonutCard('donutKeysCard', 'KV Keys', 'keys', 0, 0, 0);
+  renderDonutCard('donutProxiesCard', 'DB Proxies', 'proxies', 0, 0, 0);
+  renderDonutCard('donutRoutesCard', 'SaaS Routes', 'routes', 0, 0, 0);
+})();
 </script>
 </body>
 </html>
