@@ -11,6 +11,7 @@ use crate::search::SearchStore;
 use crate::security::{AuthRegistry, TenantConfig, TenantId};
 use crate::snapshot::{SnapshotEntry, SnapshotStore};
 use crate::streams::StreamStore;
+use crate::timeseries::TimeSeriesStore;
 use crate::ttl_buckets::TtlBucketIndex;
 use crate::value::CompactValue;
 use crate::vector::VectorStore;
@@ -79,6 +80,7 @@ pub(crate) struct TenantRuntime {
     pub(crate) rate_limiter: Mutex<SlidingWindowRateLimiter>,
     pub(crate) queues: Mutex<JobQueueStore>,
     pub(crate) streams: Mutex<StreamStore>,
+    pub(crate) timeseries: Mutex<TimeSeriesStore>,
 }
 
 pub struct QorkvEngine {
@@ -133,6 +135,7 @@ impl QorkvEngine {
                     rate_limiter: Mutex::new(SlidingWindowRateLimiter::default()),
                     queues: Mutex::new(JobQueueStore::default()),
                     streams: Mutex::new(StreamStore::default()),
+                    timeseries: Mutex::new(TimeSeriesStore::default()),
                 },
             );
         }

@@ -1133,6 +1133,89 @@ fn parse_args(args: Vec<Vec<u8>>) -> Result<Command, ProtoError> {
                 Err(ProtoError::UnknownCommand("CLIENT".to_string()))
             }
         }
+        "TS.ADD" => {
+            if args.len() < 4 {
+                return Err(ProtoError::WrongArity("TS.ADD".to_string()));
+            }
+            let key = as_str(&args[1])?;
+            let raw_ts = as_str(&args[2])?;
+            let ts_ms =
+                if raw_ts == "*" {
+                    None
+                } else {
+                    Some(raw_ts.parse::<u64>().map_err(|_| {
+                        ProtoError::Malformed("invalid TS.ADD timestamp".to_string())
+                    })?)
+                };
+            let value = as_str(&args[3])?
+                .parse::<f64>()
+                .map_err(|_| ProtoError::Malformed("invalid TS.ADD float value".to_string()))?;
+            let mut retention_ms = None;
+            if args.len() >= 6 && as_str(&args[4])?.eq_ignore_ascii_case("RETENTION") {
+                retention_ms =
+                    Some(as_str(&args[5])?.parse::<u64>().map_err(|_| {
+                        ProtoError::Malformed("invalid TS.ADD RETENTION".to_string())
+                    })?);
+            }
+            Ok(Command::TsAdd {
+                key,
+                ts_ms,
+                value,
+                retention_ms,
+            })
+        }
+        "TS.GET" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("TS.GET".to_string()));
+            }
+            Ok(Command::TsGet {
+                key: as_str(&args[1])?,
+            })
+        }
+        "TS.RANGE" => {
+            if args.len() < 4 {
+                return Err(ProtoError::WrongArity("TS.RANGE".to_string()));
+            }
+            let key = as_str(&args[1])?;
+            let from_raw = as_str(&args[2])?;
+            let to_raw = as_str(&args[3])?;
+            let from_ms = if from_raw == "-" {
+                0
+            } else {
+                from_raw
+                    .parse::<u64>()
+                    .map_err(|_| ProtoError::Malformed("invalid TS.RANGE from".to_string()))?
+            };
+            let to_ms = if to_raw == "+" {
+                u64::MAX
+            } else {
+                to_raw
+                    .parse::<u64>()
+                    .map_err(|_| ProtoError::Malformed("invalid TS.RANGE to".to_string()))?
+            };
+            let mut agg = None;
+            if args.len() >= 7 && as_str(&args[4])?.eq_ignore_ascii_case("AGGREGATION") {
+                let agg_type = as_str(&args[5])?;
+                let bucket_ms = as_str(&args[6])?
+                    .parse::<u64>()
+                    .map_err(|_| ProtoError::Malformed("invalid TS.RANGE bucket_ms".to_string()))?;
+                agg = Some((agg_type, bucket_ms));
+            }
+            Ok(Command::TsRange {
+                key,
+                from_ms,
+                to_ms,
+                agg,
+            })
+        }
+        "TS.INFO" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("TS.INFO".to_string()));
+            }
+            Ok(Command::TsInfo {
+                key: as_str(&args[1])?,
+            })
+        }
         "SUBSCRIBE" => {
             if args.len() < 2 {
                 return Err(ProtoError::WrongArity("SUBSCRIBE".to_string()));

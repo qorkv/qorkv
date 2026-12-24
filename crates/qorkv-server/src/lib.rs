@@ -1335,6 +1335,78 @@ fn execute_command_with_broker(
                     }
                     Reply::Simple("OK".to_string())
                 }
+                Command::TsAdd {
+                    key,
+                    ts_ms,
+                    value,
+                    retention_ms,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&key]) {
+                        return err;
+                    }
+                    match engine.ts_add(tid, &key, ts_ms, value, retention_ms) {
+                        Ok(ts) => Reply::Integer(ts as i64),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::TsGet { key } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&key]) {
+                        return err;
+                    }
+                    match engine.ts_get(tid, &key) {
+                        Ok(Some(sample)) => Reply::Array(vec![
+                            Reply::Integer(sample.ts_ms as i64),
+                            Reply::Bulk(sample.value.to_string().into_bytes()),
+                        ]),
+                        Ok(None) => Reply::Nil,
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::TsRange {
+                    key,
+                    from_ms,
+                    to_ms,
+                    agg,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&key]) {
+                        return err;
+                    }
+                    let parsed_agg = match agg {
+                        Some((ref kind, bucket_ms)) => {
+                            match qorkv_core::timeseries::TsAgg::parse(kind) {
+                                Ok(a) => Some((a, bucket_ms)),
+                                Err(e) => return Reply::Error(format!("ERR {e}")),
+                            }
+                        }
+                        None => None,
+                    };
+                    match engine.ts_range(tid, &key, from_ms, to_ms, parsed_agg) {
+                        Ok(samples) => Reply::Array(
+                            samples
+                                .into_iter()
+                                .map(|s| {
+                                    Reply::Array(vec![
+                                        Reply::Integer(s.ts_ms as i64),
+                                        Reply::Bulk(s.value.to_string().into_bytes()),
+                                    ])
+                                })
+                                .collect(),
+                        ),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::TsInfo { key } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&key]) {
+                        return err;
+                    }
+                    match engine.ts_info(tid, &key) {
+                        Ok((count, ret)) => Reply::Array(vec![
+                            Reply::Integer(count as i64),
+                            Reply::Integer(ret as i64),
+                        ]),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
                 Command::QorAuditVerify => {
                     if let Some(err) = check_rbac(principal, Permission::Ops, &[]) {
                         engine.audit_record(

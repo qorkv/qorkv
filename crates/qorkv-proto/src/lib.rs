@@ -250,6 +250,24 @@ pub enum Command {
         enabled: bool,
         prefix: Option<String>,
     },
+    TsAdd {
+        key: String,
+        ts_ms: Option<u64>,
+        value: f64,
+        retention_ms: Option<u64>,
+    },
+    TsGet {
+        key: String,
+    },
+    TsRange {
+        key: String,
+        from_ms: u64,
+        to_ms: u64,
+        agg: Option<(String, u64)>,
+    },
+    TsInfo {
+        key: String,
+    },
     QorAuditVerify,
     QorMetrics,
     QorHotKeys {

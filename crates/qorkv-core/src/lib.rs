@@ -19,6 +19,7 @@ pub mod search;
 pub mod security;
 pub mod snapshot;
 pub mod streams;
+pub mod timeseries;
 pub mod ttl_buckets;
 pub mod value;
 pub mod vector;

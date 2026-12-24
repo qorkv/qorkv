@@ -612,6 +612,67 @@ impl QorkvEngine {
         store.xack(stream, group, ids)
     }
 
+    pub fn ts_add(
+        &self,
+        tenant: TenantId,
+        key: &str,
+        ts_ms: Option<u64>,
+        value: f64,
+        retention_ms: Option<u64>,
+    ) -> Result<u64, CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        rt.ops_total.fetch_add(1, Ordering::Relaxed);
+        let mut store = rt
+            .timeseries
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("timeseries store lock poisoned")))?;
+        store.add(key, ts_ms, value, retention_ms)
+    }
+
+    pub fn ts_get(
+        &self,
+        tenant: TenantId,
+        key: &str,
+    ) -> Result<Option<crate::timeseries::TsSample>, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let store = rt
+            .timeseries
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("timeseries store lock poisoned")))?;
+        Ok(store.get_latest(key))
+    }
+
+    pub fn ts_range(
+        &self,
+        tenant: TenantId,
+        key: &str,
+        from_ms: u64,
+        to_ms: u64,
+        agg: Option<(crate::timeseries::TsAgg, u64)>,
+    ) -> Result<Vec<crate::timeseries::TsSample>, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        rt.ops_total.fetch_add(1, Ordering::Relaxed);
+        let store = rt
+            .timeseries
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("timeseries store lock poisoned")))?;
+        Ok(store.range(key, from_ms, to_ms, agg))
+    }
+
+    pub fn ts_info(&self, tenant: TenantId, key: &str) -> Result<(usize, u64), CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let store = rt
+            .timeseries
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("timeseries store lock poisoned")))?;
+        Ok(store.info(key))
+    }
+
     /// Rewrites live WarmDisk pointers for a tenant into a compacted slab file, reclaiming dead space.
     pub fn compact_tenant_disk(&self, tenant: TenantId) -> Result<(usize, usize), CoreError> {
         let rt = self.tenant_rt(tenant)?;

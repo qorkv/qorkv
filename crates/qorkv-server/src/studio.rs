@@ -177,6 +177,18 @@ pub async fn handle_http_connection(
                 json!({ "ok": false, "error": msg }).to_string(),
             ),
         },
+        ("POST", "/mcp") => match authenticate_http(&engine, &guard, peer_ip, &headers) {
+            Ok(principal) => {
+                let resp = handle_mcp_jsonrpc(&engine, &principal, body);
+                ("200 OK", "application/json", resp.to_string())
+            }
+            Err((code, msg)) => (
+                code,
+                "application/json",
+                json!({ "jsonrpc": "2.0", "error": { "code": -32001, "message": msg } })
+                    .to_string(),
+            ),
+        },
         _ => (
             "404 Not Found",
             "application/json",
@@ -357,4 +369,197 @@ fn percent_decode(s: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Zero-Trust JSON-RPC 2.0 Model Context Protocol (MCP) server for AI Agents.
+/// Enforces tenant isolation, RBAC permissions, and key prefix ACLs on every tool call.
+fn handle_mcp_jsonrpc(
+    engine: &QorkvEngine,
+    principal: &AuthPrincipal,
+    body: &str,
+) -> serde_json::Value {
+    let req: serde_json::Value = match serde_json::from_str(body) {
+        Ok(v) => v,
+        Err(e) => {
+            return json!({
+                "jsonrpc": "2.0",
+                "id": null,
+                "error": { "code": -32700, "message": format!("Parse error: {e}") }
+            });
+        }
+    };
+    let id = req.get("id").cloned().unwrap_or(serde_json::Value::Null);
+    let method = req.get("method").and_then(|m| m.as_str()).unwrap_or("");
+
+    match method {
+        "initialize" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "protocolVersion": "2025-03-26",
+                "capabilities": { "tools": {} },
+                "serverInfo": { "name": "qorkv-mcp", "version": env!("CARGO_PKG_VERSION") }
+            }
+        }),
+        "tools/list" => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "result": {
+                "tools": [
+                    {
+                        "name": "qorkv_get",
+                        "description": "Read a UTF-8 memory value by key from the authenticated QorKV tenant.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": { "key": { "type": "string" } },
+                            "required": ["key"]
+                        }
+                    },
+                    {
+                        "name": "qorkv_set",
+                        "description": "Store a key-value memory entry with optional TTL in seconds.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "key": { "type": "string" },
+                                "value": { "type": "string" },
+                                "ttl_seconds": { "type": "integer" }
+                            },
+                            "required": ["key", "value"]
+                        }
+                    },
+                    {
+                        "name": "qorkv_search",
+                        "description": "Run BM25 full-text, typo-tolerant & faceted search on a QorKV index.",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "index": { "type": "string" },
+                                "query": { "type": "string" },
+                                "limit": { "type": "integer" }
+                            },
+                            "required": ["index", "query"]
+                        }
+                    },
+                    {
+                        "name": "qorkv_ts_range",
+                        "description": "Query time-series metrics with optional downsampling aggregation (avg/sum/min/max/count).",
+                        "inputSchema": {
+                            "type": "object",
+                            "properties": {
+                                "key": { "type": "string" },
+                                "from_ms": { "type": "integer" },
+                                "to_ms": { "type": "integer" },
+                                "agg": { "type": "string" },
+                                "bucket_ms": { "type": "integer" }
+                            },
+                            "required": ["key"]
+                        }
+                    }
+                ]
+            }
+        }),
+        "tools/call" => {
+            let params = req.get("params").cloned().unwrap_or_else(|| json!({}));
+            let tool_name = params.get("name").and_then(|n| n.as_str()).unwrap_or("");
+            let args = params
+                .get("arguments")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+
+            let text_res: Result<String, String> = match tool_name {
+                "qorkv_get" => {
+                    let key = args.get("key").and_then(|v| v.as_str()).unwrap_or("");
+                    if !principal.can_run(Permission::Read) || !principal.can_access_key(key) {
+                        Err("NOPERM read or key prefix restricted".to_string())
+                    } else {
+                        match engine.get(principal.tenant, key) {
+                            Ok(Some(bytes)) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+                            Ok(None) => Ok("null".to_string()),
+                            Err(e) => Err(e.to_string()),
+                        }
+                    }
+                }
+                "qorkv_set" => {
+                    let key = args.get("key").and_then(|v| v.as_str()).unwrap_or("");
+                    let val = args.get("value").and_then(|v| v.as_str()).unwrap_or("");
+                    let ttl_ms = args
+                        .get("ttl_seconds")
+                        .and_then(|v| v.as_u64())
+                        .map(|s| s.saturating_mul(1000));
+                    if !principal.can_run(Permission::Write) || !principal.can_access_key(key) {
+                        Err("NOPERM write or key prefix restricted".to_string())
+                    } else {
+                        match engine.set(principal.tenant, key, val.as_bytes(), ttl_ms, false) {
+                            Ok(_) => Ok("OK".to_string()),
+                            Err(e) => Err(e.to_string()),
+                        }
+                    }
+                }
+                "qorkv_search" => {
+                    let index = args.get("index").and_then(|v| v.as_str()).unwrap_or("");
+                    let query = args.get("query").and_then(|v| v.as_str()).unwrap_or("*");
+                    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
+                    if !principal.can_run(Permission::Read) || !principal.can_access_key(index) {
+                        Err("NOPERM read or index prefix restricted".to_string())
+                    } else {
+                        let opts = qorkv_core::search::SearchOptions {
+                            limit,
+                            ..Default::default()
+                        };
+                        match engine.ft_search(principal.tenant, index, query, &opts) {
+                            Ok(bytes) => Ok(String::from_utf8_lossy(&bytes).into_owned()),
+                            Err(e) => Err(e.to_string()),
+                        }
+                    }
+                }
+                "qorkv_ts_range" => {
+                    let key = args.get("key").and_then(|v| v.as_str()).unwrap_or("");
+                    let from_ms = args.get("from_ms").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let to_ms = args
+                        .get("to_ms")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(u64::MAX);
+                    if !principal.can_run(Permission::Read) || !principal.can_access_key(key) {
+                        Err("NOPERM read or key prefix restricted".to_string())
+                    } else {
+                        let agg = match (
+                            args.get("agg").and_then(|v| v.as_str()),
+                            args.get("bucket_ms").and_then(|v| v.as_u64()),
+                        ) {
+                            (Some(a), Some(b)) => qorkv_core::timeseries::TsAgg::parse(a)
+                                .ok()
+                                .map(|parsed| (parsed, b)),
+                            _ => None,
+                        };
+                        match engine.ts_range(principal.tenant, key, from_ms, to_ms, agg) {
+                            Ok(samples) => {
+                                serde_json::to_string(&samples).map_err(|e| e.to_string())
+                            }
+                            Err(e) => Err(e.to_string()),
+                        }
+                    }
+                }
+                other => Err(format!("Unknown MCP tool: {other}")),
+            };
+
+            match text_res {
+                Ok(text) => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "content": [{ "type": "text", "text": text }] }
+                }),
+                Err(msg) => json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "result": { "isError": true, "content": [{ "type": "text", "text": msg }] }
+                }),
+            }
+        }
+        _ => json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": -32601, "message": format!("Method not found: {method}") }
+        }),
+    }
 }
