@@ -1,0 +1,23 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: QorKV.QorKV
+PackageVersion: 1.7.0
+PackageLocale: en-US
+Publisher: QorKV Contributors
+PublisherUrl: https://qorkv.com
+PublisherSupportUrl: https://github.com/qorkv/qorkv/issues
+PackageName: QorKV
+PackageUrl: https://qorkv.com
+License: Apache-2.0
+LicenseUrl: https://github.com/qorkv/qorkv/blob/main/LICENSE
+ShortDescription: Zero-Trust Hybrid RAM + AES-256-GCM Warm Disk KV, SQL, Vector & Queue Engine in Safe Rust
+Moniker: qorkv
+Tags:
+  - cache
+  - redis
+  - key-value
+  - rust
+  - vector-search
+  - database
+ReleaseNotesUrl: https://github.com/qorkv/qorkv/releases/tag/v1.7.0
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

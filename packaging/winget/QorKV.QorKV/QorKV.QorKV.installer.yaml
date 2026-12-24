@@ -1,0 +1,16 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
+PackageIdentifier: QorKV.QorKV
+PackageVersion: 1.7.0
+InstallerType: zip
+NestedInstallerType: portable
+NestedInstallerFiles:
+  - RelativeFilePath: qorkv-server.exe
+    PortableCommandAlias: qorkv-server
+  - RelativeFilePath: qorkv-bench.exe
+    PortableCommandAlias: qorkv-bench
+Installers:
+  - Architecture: x64
+    InstallerUrl: https://github.com/qorkv/qorkv/releases/download/v1.7.0/qorkv-x86_64-pc-windows-msvc.zip
+    InstallerSha256: 4C922BEDB6DB4C405D857303AF2B45D635BEEA13D15A17175E5ECFDC1AA8DBC5
+ManifestType: installer
+ManifestVersion: 1.6.0

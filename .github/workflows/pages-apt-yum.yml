@@ -33,26 +33,53 @@ jobs:
           mkdir -p artifacts
           gh release download "${{ inputs.tag }}" --repo "${{ github.repository }}" --pattern "*.deb" --pattern "*.rpm" --dir artifacts
 
-      - name: Install dpkg-dev, apt-utils and createrepo-c
-        run: sudo apt-get update && sudo apt-get install -y dpkg-dev apt-utils createrepo-c
+      - name: Install dpkg-dev, apt-utils, createrepo-c and gnupg
+        run: sudo apt-get update && sudo apt-get install -y dpkg-dev apt-utils createrepo-c gnupg
 
-      - name: Build APT, YUM/DNF and Helm Chart indexes
+      - name: Build APT, YUM/DNF and Helm Chart indexes (with optional GPG signing)
+        env:
+          APT_GPG_PRIVATE_KEY: ${{ secrets.APT_GPG_PRIVATE_KEY }}
+          APT_GPG_PASSPHRASE: ${{ secrets.APT_GPG_PASSPHRASE }}
         run: |
           mkdir -p site/apt/pool/main site/rpm site/charts
           cp artifacts/*.deb site/apt/pool/main/ 2>/dev/null || true
           cp artifacts/*.rpm site/rpm/ 2>/dev/null || true
 
-          cat << 'EOF' > site/apt/qorkv.list
+          SIGNED="false"
+          if [ -n "$APT_GPG_PRIVATE_KEY" ]; then
+            echo "$APT_GPG_PRIVATE_KEY" | gpg --batch --import
+            KEY_ID=$(gpg --list-secret-keys --with-colons | awk -F: '/^sec/{print $5; exit}')
+            gpg --armor --export "$KEY_ID" > site/apt/qorkv.gpg.asc
+            gpg --dearmor -o site/apt/qorkv.gpg < site/apt/qorkv.gpg.asc
+            cp site/apt/qorkv.gpg.asc site/rpm/RPM-GPG-KEY-qorkv
+            SIGNED="true"
+          fi
+
+          if [ "$SIGNED" = "true" ]; then
+            cat << 'EOF' > site/apt/qorkv.list
+          deb [signed-by=/usr/share/keyrings/qorkv.gpg] https://qorkv.github.io/qorkv/apt ./
+          EOF
+            cat << 'EOF' > site/rpm/qorkv.repo
+          [qorkv]
+          name=QorKV Official YUM/DNF Repository
+          baseurl=https://qorkv.github.io/qorkv/rpm
+          enabled=1
+          gpgcheck=1
+          repo_gpgcheck=1
+          gpgkey=https://qorkv.github.io/qorkv/rpm/RPM-GPG-KEY-qorkv
+          EOF
+          else
+            cat << 'EOF' > site/apt/qorkv.list
           deb [trusted=yes] https://qorkv.github.io/qorkv/apt ./
           EOF
-
-          cat << 'EOF' > site/rpm/qorkv.repo
+            cat << 'EOF' > site/rpm/qorkv.repo
           [qorkv]
           name=QorKV Official YUM/DNF Repository
           baseurl=https://qorkv.github.io/qorkv/rpm
           enabled=1
           gpgcheck=0
           EOF
+          fi
 
           (cd site/apt && dpkg-scanpackages --multiversion pool/main > Packages && gzip -k -f Packages && apt-ftparchive \
             -o APT::FTPArchive::Release::Origin="QorKV" \
@@ -65,8 +92,36 @@ jobs:
 
           createrepo_c site/rpm
 
+          if [ "$SIGNED" = "true" ]; then
+            PASS_ARGS=""
+            if [ -n "$APT_GPG_PASSPHRASE" ]; then
+              PASS_ARGS="--pinentry-mode loopback --passphrase $APT_GPG_PASSPHRASE"
+            fi
+            gpg --batch --yes $PASS_ARGS --digest-algo SHA256 -abs -o site/apt/Release.gpg site/apt/Release
+            gpg --batch --yes $PASS_ARGS --digest-algo SHA256 --clearsign -o site/apt/InRelease site/apt/Release
+            gpg --batch --yes $PASS_ARGS --digest-algo SHA256 --detach-sign --armor -o site/rpm/repodata/repomd.xml.asc site/rpm/repodata/repomd.xml
+          fi
+
           helm package packaging/helm/qorkv -d site/charts
           helm repo index site/charts --url https://qorkv.github.io/qorkv/charts
+
+          cat << 'EOF' > site/apt/index.html
+          <!doctype html><html><head><meta charset="utf-8"><title>QorKV APT Repository</title></head>
+          <body style="font-family:sans-serif;max-width:720px;margin:40px auto;line-height:1.6">
+          <h1>QorKV Official APT Repository</h1>
+          <p><code>curl -fsSL https://qorkv.github.io/qorkv/apt/qorkv.list | sudo tee /etc/apt/sources.list.d/qorkv.list &amp;&amp; sudo apt-get update &amp;&amp; sudo apt-get install -y qorkv</code></p>
+          <p><a href="qorkv.list">qorkv.list</a> · <a href="Release">Release</a> · <a href="Packages">Packages</a></p>
+          </body></html>
+          EOF
+
+          cat << 'EOF' > site/rpm/index.html
+          <!doctype html><html><head><meta charset="utf-8"><title>QorKV YUM/DNF Repository</title></head>
+          <body style="font-family:sans-serif;max-width:720px;margin:40px auto;line-height:1.6">
+          <h1>QorKV Official YUM / DNF Repository</h1>
+          <p><code>sudo curl -fsSL https://qorkv.github.io/qorkv/rpm/qorkv.repo -o /etc/yum.repos.d/qorkv.repo &amp;&amp; sudo dnf install -y qorkv</code></p>
+          <p><a href="qorkv.repo">qorkv.repo</a> · <a href="repodata/repomd.xml">repodata/repomd.xml</a></p>
+          </body></html>
+          EOF
 
           cat << 'EOF' > site/charts/index.html
           <!doctype html><html><head><meta charset="utf-8"><title>QorKV Helm Chart Repository</title></head>
@@ -84,7 +139,7 @@ jobs:
           <p><strong>Debian / Ubuntu (APT):</strong><br><code>curl -fsSL https://qorkv.github.io/qorkv/apt/qorkv.list | sudo tee /etc/apt/sources.list.d/qorkv.list &amp;&amp; sudo apt-get update &amp;&amp; sudo apt-get install -y qorkv</code></p>
           <p><strong>RHEL / Rocky / Fedora (YUM/DNF):</strong><br><code>sudo curl -fsSL https://qorkv.github.io/qorkv/rpm/qorkv.repo -o /etc/yum.repos.d/qorkv.repo &amp;&amp; sudo dnf install -y qorkv</code></p>
           <p><strong>Kubernetes (Helm):</strong><br><code>helm repo add qorkv https://qorkv.github.io/qorkv/charts &amp;&amp; helm repo update &amp;&amp; helm install qorkv qorkv/qorkv</code></p>
-          <p><a href="https://qorkv.com">qorkv.com</a> · <a href="https://github.com/qorkv/qorkv">github.com/qorkv/qorkv</a></p>
+          <p><a href="apt/">/apt/</a> · <a href="rpm/">/rpm/</a> · <a href="charts/">/charts/</a> · <a href="https://qorkv.com">qorkv.com</a> · <a href="https://github.com/qorkv/qorkv">github.com/qorkv/qorkv</a></p>
           </body></html>
           EOF
 

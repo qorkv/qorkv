@@ -1,0 +1,4 @@
+jdk:
+  - openjdk17
+install:
+  - mvn -f clients/java/pom.xml install -DskipTests
