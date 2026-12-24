@@ -211,6 +211,45 @@ pub enum Command {
     QorFtInfo {
         index: String,
     },
+    XAdd {
+        stream: String,
+        id: String,
+        fields: Vec<(String, Vec<u8>)>,
+        maxlen: Option<usize>,
+    },
+    XLen {
+        stream: String,
+    },
+    XRange {
+        stream: String,
+        start: String,
+        end: String,
+        count: Option<usize>,
+    },
+    XRead {
+        streams: Vec<(String, String)>,
+        count: Option<usize>,
+    },
+    XGroupCreate {
+        stream: String,
+        group: String,
+        start_id: String,
+    },
+    XReadGroup {
+        group: String,
+        consumer: String,
+        streams: Vec<(String, String)>,
+        count: Option<usize>,
+    },
+    XAck {
+        stream: String,
+        group: String,
+        ids: Vec<String>,
+    },
+    ClientTracking {
+        enabled: bool,
+        prefix: Option<String>,
+    },
     QorAuditVerify,
     QorMetrics,
     QorHotKeys {

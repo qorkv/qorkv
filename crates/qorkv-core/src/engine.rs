@@ -10,6 +10,7 @@ use crate::s3fifo::S3Fifo;
 use crate::search::SearchStore;
 use crate::security::{AuthRegistry, TenantConfig, TenantId};
 use crate::snapshot::{SnapshotEntry, SnapshotStore};
+use crate::streams::StreamStore;
 use crate::ttl_buckets::TtlBucketIndex;
 use crate::value::CompactValue;
 use crate::vector::VectorStore;
@@ -77,6 +78,7 @@ pub(crate) struct TenantRuntime {
     pub(crate) search: RwLock<SearchStore>,
     pub(crate) rate_limiter: Mutex<SlidingWindowRateLimiter>,
     pub(crate) queues: Mutex<JobQueueStore>,
+    pub(crate) streams: Mutex<StreamStore>,
 }
 
 pub struct QorkvEngine {
@@ -130,6 +132,7 @@ impl QorkvEngine {
                     search: RwLock::new(SearchStore::default()),
                     rate_limiter: Mutex::new(SlidingWindowRateLimiter::default()),
                     queues: Mutex::new(JobQueueStore::default()),
+                    streams: Mutex::new(StreamStore::default()),
                 },
             );
         }

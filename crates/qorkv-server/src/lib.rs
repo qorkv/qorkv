@@ -1201,6 +1201,140 @@ fn execute_command_with_broker(
                         Err(e) => Reply::Error(format!("ERR {e}")),
                     }
                 }
+                Command::XAdd {
+                    stream,
+                    id,
+                    fields,
+                    maxlen,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&stream]) {
+                        return err;
+                    }
+                    match engine.xadd(tid, &stream, &id, fields, maxlen) {
+                        Ok(new_id) => Reply::Bulk(new_id.into_bytes()),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::XLen { stream } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&stream]) {
+                        return err;
+                    }
+                    match engine.xlen(tid, &stream) {
+                        Ok(n) => Reply::Integer(n as i64),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::XRange {
+                    stream,
+                    start,
+                    end,
+                    count,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&stream]) {
+                        return err;
+                    }
+                    match engine.xrange(tid, &stream, &start, &end, count) {
+                        Ok(entries) => {
+                            Reply::Array(entries.into_iter().map(stream_entry_to_reply).collect())
+                        }
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::XRead { streams, count } => {
+                    let keys: Vec<&str> = streams.iter().map(|(s, _)| s.as_str()).collect();
+                    if let Some(err) = check_rbac(principal, Permission::Read, &keys) {
+                        return err;
+                    }
+                    match engine.xread(tid, &streams, count) {
+                        Ok(res) if res.is_empty() => Reply::Nil,
+                        Ok(res) => Reply::Array(
+                            res.into_iter()
+                                .map(|(name, entries)| {
+                                    Reply::Array(vec![
+                                        Reply::Bulk(name.into_bytes()),
+                                        Reply::Array(
+                                            entries
+                                                .into_iter()
+                                                .map(stream_entry_to_reply)
+                                                .collect(),
+                                        ),
+                                    ])
+                                })
+                                .collect(),
+                        ),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::XGroupCreate {
+                    stream,
+                    group,
+                    start_id,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&stream]) {
+                        return err;
+                    }
+                    match engine.xgroup_create(tid, &stream, &group, &start_id) {
+                        Ok(()) => Reply::Simple("OK".to_string()),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::XReadGroup {
+                    group,
+                    consumer,
+                    streams,
+                    count,
+                } => {
+                    let keys: Vec<&str> = streams.iter().map(|(s, _)| s.as_str()).collect();
+                    if let Some(err) = check_rbac(principal, Permission::Write, &keys) {
+                        return err;
+                    }
+                    match engine.xreadgroup(tid, &group, &consumer, &streams, count) {
+                        Ok(res) if res.is_empty() => Reply::Nil,
+                        Ok(res) => Reply::Array(
+                            res.into_iter()
+                                .map(|(name, entries)| {
+                                    Reply::Array(vec![
+                                        Reply::Bulk(name.into_bytes()),
+                                        Reply::Array(
+                                            entries
+                                                .into_iter()
+                                                .map(stream_entry_to_reply)
+                                                .collect(),
+                                        ),
+                                    ])
+                                })
+                                .collect(),
+                        ),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::XAck { stream, group, ids } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&stream]) {
+                        return err;
+                    }
+                    match engine.xack(tid, &stream, &group, &ids) {
+                        Ok(n) => Reply::Integer(n as i64),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::ClientTracking { enabled, prefix } => {
+                    if let Some(ref p) = prefix {
+                        if let Some(err) = check_rbac(principal, Permission::Read, &[p.as_str()]) {
+                            return err;
+                        }
+                    }
+                    if enabled {
+                        // Subscribe tenant clients to invalidation channel via Pub/Sub prefix
+                        let ch = match prefix {
+                            Some(p) => format!("__qorkv__:invalidate:{p}"),
+                            None => "__qorkv__:invalidate:*".to_string(),
+                        };
+                        if let Some(b) = broker {
+                            let _ = b.publish(tid, &ch, b"TRACKING_ON".to_vec());
+                        }
+                    }
+                    Reply::Simple("OK".to_string())
+                }
                 Command::QorAuditVerify => {
                     if let Some(err) = check_rbac(principal, Permission::Ops, &[]) {
                         engine.audit_record(
@@ -1493,8 +1627,28 @@ fn approx_cmd_bytes(c: &Command) -> usize {
             vector,
             ..
         } => index.len() + query.len() + vec_index.len() + vector.len() + 64,
+        Command::XAdd { stream, fields, .. } => {
+            stream.len()
+                + fields
+                    .iter()
+                    .map(|(k, v)| k.len() + v.len() + 16)
+                    .sum::<usize>()
+                + 64
+        }
         _ => 128,
     }
+}
+
+fn stream_entry_to_reply(entry: qorkv_core::streams::StreamEntry) -> Reply {
+    let mut kv = Vec::with_capacity(entry.fields.len() * 2);
+    for (k, v) in entry.fields {
+        kv.push(Reply::Bulk(k.into_bytes()));
+        kv.push(Reply::Bulk(v));
+    }
+    Reply::Array(vec![
+        Reply::Bulk(entry.id.format().into_bytes()),
+        Reply::Array(kv),
+    ])
 }
 
 fn parse_ft_options(options: &[String]) -> qorkv_core::search::SearchOptions {

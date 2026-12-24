@@ -947,6 +947,192 @@ fn parse_args(args: Vec<Vec<u8>>) -> Result<Command, ProtoError> {
                 index: as_str(&args[1])?,
             })
         }
+        "XADD" => {
+            // XADD key [MAXLEN [~] n] id field value [field value ...]
+            if args.len() < 5 {
+                return Err(ProtoError::WrongArity("XADD".to_string()));
+            }
+            let stream = as_str(&args[1])?;
+            let mut idx = 2;
+            let mut maxlen = None;
+            if idx < args.len() && as_str(&args[idx])?.eq_ignore_ascii_case("MAXLEN") {
+                idx += 1;
+                if idx < args.len() && (as_str(&args[idx])? == "~" || as_str(&args[idx])? == "=") {
+                    idx += 1;
+                }
+                if idx >= args.len() {
+                    return Err(ProtoError::WrongArity("XADD".to_string()));
+                }
+                maxlen = Some(
+                    as_str(&args[idx])?
+                        .parse::<usize>()
+                        .map_err(|_| ProtoError::Malformed("invalid XADD MAXLEN".to_string()))?,
+                );
+                idx += 1;
+            }
+            if idx >= args.len() {
+                return Err(ProtoError::WrongArity("XADD".to_string()));
+            }
+            let id = as_str(&args[idx])?;
+            idx += 1;
+            let rem = args.len().saturating_sub(idx);
+            if rem < 2 || !rem.is_multiple_of(2) {
+                return Err(ProtoError::WrongArity("XADD".to_string()));
+            }
+            let mut fields = Vec::with_capacity(rem / 2);
+            while idx + 1 < args.len() {
+                fields.push((as_str(&args[idx])?, args[idx + 1].clone()));
+                idx += 2;
+            }
+            Ok(Command::XAdd {
+                stream,
+                id,
+                fields,
+                maxlen,
+            })
+        }
+        "XLEN" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("XLEN".to_string()));
+            }
+            Ok(Command::XLen {
+                stream: as_str(&args[1])?,
+            })
+        }
+        "XRANGE" => {
+            if args.len() < 4 {
+                return Err(ProtoError::WrongArity("XRANGE".to_string()));
+            }
+            let stream = as_str(&args[1])?;
+            let start = as_str(&args[2])?;
+            let end = as_str(&args[3])?;
+            let mut count = None;
+            if args.len() >= 6 && as_str(&args[4])?.eq_ignore_ascii_case("COUNT") {
+                count = Some(
+                    as_str(&args[5])?
+                        .parse::<usize>()
+                        .map_err(|_| ProtoError::Malformed("invalid XRANGE COUNT".to_string()))?,
+                );
+            }
+            Ok(Command::XRange {
+                stream,
+                start,
+                end,
+                count,
+            })
+        }
+        "XREAD" => {
+            // XREAD [COUNT n] STREAMS key [key ...] id [id ...]
+            let mut idx = 1;
+            let mut count = None;
+            if idx + 1 < args.len() && as_str(&args[idx])?.eq_ignore_ascii_case("COUNT") {
+                count = Some(
+                    as_str(&args[idx + 1])?
+                        .parse::<usize>()
+                        .map_err(|_| ProtoError::Malformed("invalid XREAD COUNT".to_string()))?,
+                );
+                idx += 2;
+            }
+            if idx >= args.len() || !as_str(&args[idx])?.eq_ignore_ascii_case("STREAMS") {
+                return Err(ProtoError::Malformed(
+                    "XREAD requires STREAMS keyword".to_string(),
+                ));
+            }
+            idx += 1;
+            let rem = args.len().saturating_sub(idx);
+            if rem < 2 || !rem.is_multiple_of(2) {
+                return Err(ProtoError::WrongArity("XREAD".to_string()));
+            }
+            let half = rem / 2;
+            let mut streams = Vec::with_capacity(half);
+            for i in 0..half {
+                streams.push((as_str(&args[idx + i])?, as_str(&args[idx + half + i])?));
+            }
+            Ok(Command::XRead { streams, count })
+        }
+        "XGROUP" => {
+            // XGROUP CREATE key groupname id [MKSTREAM]
+            if args.len() < 5 || !as_str(&args[1])?.eq_ignore_ascii_case("CREATE") {
+                return Err(ProtoError::WrongArity("XGROUP CREATE".to_string()));
+            }
+            Ok(Command::XGroupCreate {
+                stream: as_str(&args[2])?,
+                group: as_str(&args[3])?,
+                start_id: as_str(&args[4])?,
+            })
+        }
+        "XREADGROUP" => {
+            // XREADGROUP GROUP group consumer [COUNT n] STREAMS key [key ...] id [id ...]
+            if args.len() < 7 || !as_str(&args[1])?.eq_ignore_ascii_case("GROUP") {
+                return Err(ProtoError::WrongArity("XREADGROUP".to_string()));
+            }
+            let group = as_str(&args[2])?;
+            let consumer = as_str(&args[3])?;
+            let mut idx = 4;
+            let mut count = None;
+            if idx + 1 < args.len() && as_str(&args[idx])?.eq_ignore_ascii_case("COUNT") {
+                count =
+                    Some(as_str(&args[idx + 1])?.parse::<usize>().map_err(|_| {
+                        ProtoError::Malformed("invalid XREADGROUP COUNT".to_string())
+                    })?);
+                idx += 2;
+            }
+            if idx >= args.len() || !as_str(&args[idx])?.eq_ignore_ascii_case("STREAMS") {
+                return Err(ProtoError::Malformed(
+                    "XREADGROUP requires STREAMS keyword".to_string(),
+                ));
+            }
+            idx += 1;
+            let rem = args.len().saturating_sub(idx);
+            if rem < 2 || !rem.is_multiple_of(2) {
+                return Err(ProtoError::WrongArity("XREADGROUP".to_string()));
+            }
+            let half = rem / 2;
+            let mut streams = Vec::with_capacity(half);
+            for i in 0..half {
+                streams.push((as_str(&args[idx + i])?, as_str(&args[idx + half + i])?));
+            }
+            Ok(Command::XReadGroup {
+                group,
+                consumer,
+                streams,
+                count,
+            })
+        }
+        "XACK" => {
+            if args.len() < 4 {
+                return Err(ProtoError::WrongArity("XACK".to_string()));
+            }
+            let stream = as_str(&args[1])?;
+            let group = as_str(&args[2])?;
+            let mut ids = Vec::with_capacity(args.len() - 3);
+            for a in &args[3..] {
+                ids.push(as_str(a)?);
+            }
+            Ok(Command::XAck { stream, group, ids })
+        }
+        "CLIENT" => {
+            // CLIENT TRACKING ON|OFF [PREFIX p]
+            if args.len() >= 3 && as_str(&args[1])?.eq_ignore_ascii_case("TRACKING") {
+                let mode = as_str(&args[2])?;
+                let enabled = if mode.eq_ignore_ascii_case("ON") {
+                    true
+                } else if mode.eq_ignore_ascii_case("OFF") {
+                    false
+                } else {
+                    return Err(ProtoError::Malformed(
+                        "CLIENT TRACKING expects ON or OFF".to_string(),
+                    ));
+                };
+                let mut prefix = None;
+                if args.len() >= 5 && as_str(&args[3])?.eq_ignore_ascii_case("PREFIX") {
+                    prefix = Some(as_str(&args[4])?);
+                }
+                Ok(Command::ClientTracking { enabled, prefix })
+            } else {
+                Err(ProtoError::UnknownCommand("CLIENT".to_string()))
+            }
+        }
         "SUBSCRIBE" => {
             if args.len() < 2 {
                 return Err(ProtoError::WrongArity("SUBSCRIBE".to_string()));

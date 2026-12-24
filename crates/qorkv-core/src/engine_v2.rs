@@ -496,6 +496,122 @@ impl QorkvEngine {
         Ok(store.info(index))
     }
 
+    pub fn xadd(
+        &self,
+        tenant: TenantId,
+        stream: &str,
+        raw_id: &str,
+        fields: Vec<(String, Vec<u8>)>,
+        maxlen: Option<usize>,
+    ) -> Result<String, CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        rt.ops_total.fetch_add(1, Ordering::Relaxed);
+        let mut store = rt
+            .streams
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("stream store lock poisoned")))?;
+        store.xadd(stream, raw_id, fields, maxlen)
+    }
+
+    pub fn xlen(&self, tenant: TenantId, stream: &str) -> Result<usize, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let store = rt
+            .streams
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("stream store lock poisoned")))?;
+        Ok(store.xlen(stream))
+    }
+
+    pub fn xrange(
+        &self,
+        tenant: TenantId,
+        stream: &str,
+        start: &str,
+        end: &str,
+        count: Option<usize>,
+    ) -> Result<Vec<crate::streams::StreamEntry>, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        rt.ops_total.fetch_add(1, Ordering::Relaxed);
+        let store = rt
+            .streams
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("stream store lock poisoned")))?;
+        store.xrange(stream, start, end, count)
+    }
+
+    pub fn xread(
+        &self,
+        tenant: TenantId,
+        streams: &[(String, String)],
+        count: Option<usize>,
+    ) -> Result<Vec<(String, Vec<crate::streams::StreamEntry>)>, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        rt.ops_total.fetch_add(1, Ordering::Relaxed);
+        let store = rt
+            .streams
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("stream store lock poisoned")))?;
+        store.xread(streams, count)
+    }
+
+    pub fn xgroup_create(
+        &self,
+        tenant: TenantId,
+        stream: &str,
+        group: &str,
+        start_id: &str,
+    ) -> Result<(), CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut store = rt
+            .streams
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("stream store lock poisoned")))?;
+        store.xgroup_create(stream, group, start_id)
+    }
+
+    pub fn xreadgroup(
+        &self,
+        tenant: TenantId,
+        group: &str,
+        consumer: &str,
+        streams: &[(String, String)],
+        count: Option<usize>,
+    ) -> Result<Vec<(String, Vec<crate::streams::StreamEntry>)>, CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        rt.ops_total.fetch_add(1, Ordering::Relaxed);
+        let mut store = rt
+            .streams
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("stream store lock poisoned")))?;
+        store.xreadgroup(group, consumer, streams, count)
+    }
+
+    pub fn xack(
+        &self,
+        tenant: TenantId,
+        stream: &str,
+        group: &str,
+        ids: &[String],
+    ) -> Result<usize, CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut store = rt
+            .streams
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("stream store lock poisoned")))?;
+        store.xack(stream, group, ids)
+    }
+
     /// Rewrites live WarmDisk pointers for a tenant into a compacted slab file, reclaiming dead space.
     pub fn compact_tenant_disk(&self, tenant: TenantId) -> Result<(usize, usize), CoreError> {
         let rt = self.tenant_rt(tenant)?;
