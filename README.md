@@ -1,5 +1,8 @@
 # QorKV — Core Key-Value Engine
 
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18685/badge)](https://www.bestpractices.dev/projects/18685)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/qorkv/qorkv/badge)](https://scorecard.dev/viewer/?uri=github.com/qorkv/qorkv)
+
 **Website:** [https://qorkv.com](https://qorkv.com) · **GitHub:** [github.com/qorkv/qorkv](https://github.com/qorkv/qorkv)
 
 **QorKV** (*Core Key-Value Engine*) is a memory-safe (`#![forbid(unsafe_code)]`), low-RAM, hybrid (Hot RAM + AES-256-GCM Warm Disk Slab), Zero-Trust, multi-tenant in-memory data store written in Rust. It speaks both **Redis/Valkey RESP2/3** (`:6381`) and a **Native Binary MessagePack** protocol (`:6382`), and ships with an embedded web management console (**QorKV Studio**, `:9121/studio`).
