@@ -1290,6 +1290,89 @@ fn parse_args(args: Vec<Vec<u8>>) -> Result<Command, ProtoError> {
                 label: as_str(&args[1])?,
             })
         }
+        "QOR.HNSW.ADD" => {
+            if args.len() != 4 {
+                return Err(ProtoError::WrongArity("QOR.HNSW.ADD".to_string()));
+            }
+            let vector = parse_f32_vector(&args[3])?;
+            Ok(Command::QorHnswAdd {
+                index: as_str(&args[1])?,
+                id: as_str(&args[2])?,
+                vector,
+            })
+        }
+        "QOR.HNSW.SEARCH" => {
+            if args.len() < 4 || args.len() > 5 {
+                return Err(ProtoError::WrongArity("QOR.HNSW.SEARCH".to_string()));
+            }
+            let query = parse_f32_vector(&args[2])?;
+            let k = as_str(&args[3])?
+                .parse::<usize>()
+                .map_err(|_| ProtoError::Malformed("invalid k".to_string()))?;
+            let ef = if args.len() == 5 {
+                Some(
+                    as_str(&args[4])?
+                        .parse::<usize>()
+                        .map_err(|_| ProtoError::Malformed("invalid ef".to_string()))?,
+                )
+            } else {
+                None
+            };
+            Ok(Command::QorHnswSearch {
+                index: as_str(&args[1])?,
+                query,
+                k,
+                ef,
+            })
+        }
+        "QOR.HNSW.DEL" => {
+            if args.len() != 3 {
+                return Err(ProtoError::WrongArity("QOR.HNSW.DEL".to_string()));
+            }
+            Ok(Command::QorHnswDel {
+                index: as_str(&args[1])?,
+                id: as_str(&args[2])?,
+            })
+        }
+        "QOR.HNSW.INFO" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("QOR.HNSW.INFO".to_string()));
+            }
+            Ok(Command::QorHnswInfo {
+                index: as_str(&args[1])?,
+            })
+        }
+        "QOR.FN.REGISTER" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("QOR.FN.REGISTER".to_string()));
+            }
+            Ok(Command::QorFnRegister {
+                spec_json: args[1].clone(),
+            })
+        }
+        "QOR.FN.CALL" => {
+            if args.len() < 2 {
+                return Err(ProtoError::WrongArity("QOR.FN.CALL".to_string()));
+            }
+            let name = as_str(&args[1])?;
+            let fn_args = args[2..]
+                .iter()
+                .map(|b| as_str(b))
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(Command::QorFnCall {
+                name,
+                args: fn_args,
+            })
+        }
+        "QOR.FN.LIST" => Ok(Command::QorFnList),
+        "QOR.FN.DEL" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("QOR.FN.DEL".to_string()));
+            }
+            Ok(Command::QorFnDel {
+                name: as_str(&args[1])?,
+            })
+        }
         "SUBSCRIBE" => {
             if args.len() < 2 {
                 return Err(ProtoError::WrongArity("SUBSCRIBE".to_string()));
@@ -1314,6 +1397,32 @@ fn parse_args(args: Vec<Vec<u8>>) -> Result<Command, ProtoError> {
         "INFO" => Ok(Command::Info),
         other => Err(ProtoError::UnknownCommand(other.to_string())),
     }
+}
+
+fn parse_f32_vector(bytes: &[u8]) -> Result<Vec<f32>, ProtoError> {
+    let s = as_str(bytes)?;
+    let trimmed = s
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']')
+        .trim();
+    if trimmed.is_empty() {
+        return Err(ProtoError::Malformed("empty vector".to_string()));
+    }
+    let mut out = Vec::new();
+    for part in trimmed.split(',') {
+        let v = part
+            .trim()
+            .parse::<f32>()
+            .map_err(|_| ProtoError::Malformed("invalid float in vector".to_string()))?;
+        if !v.is_finite() {
+            return Err(ProtoError::Malformed(
+                "non-finite float in vector".to_string(),
+            ));
+        }
+        out.push(v);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

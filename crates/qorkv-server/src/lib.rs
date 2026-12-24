@@ -1498,6 +1498,87 @@ fn execute_command_with_broker(
                         Err(e) => Reply::Error(format!("ERR {e}")),
                     }
                 }
+                Command::QorHnswAdd { index, id, vector } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&index, &id]) {
+                        return err;
+                    }
+                    match engine.hnsw_add(tid, &index, &id, &vector) {
+                        Ok(inserted) => Reply::Integer(i64::from(inserted)),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorHnswSearch {
+                    index,
+                    query,
+                    k,
+                    ef,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&index]) {
+                        return err;
+                    }
+                    match engine.hnsw_search(tid, &index, &query, k, ef) {
+                        Ok(json) => Reply::Bulk(json),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorHnswDel { index, id } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&index, &id]) {
+                        return err;
+                    }
+                    match engine.hnsw_del(tid, &index, &id) {
+                        Ok(removed) => Reply::Integer(i64::from(removed)),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorHnswInfo { index } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&index]) {
+                        return err;
+                    }
+                    match engine.hnsw_info(tid, &index) {
+                        Ok(json) => Reply::Bulk(json),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorFnRegister { spec_json } => {
+                    if let Some(err) = check_rbac(principal, Permission::Ops, &[]) {
+                        return err;
+                    }
+                    match engine.fn_register(tid, &spec_json) {
+                        Ok(()) => Reply::Simple("OK".to_string()),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorFnCall { name, args } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[]) {
+                        return err;
+                    }
+                    match engine.fn_call(tid, &name, &args) {
+                        Ok(json) => Reply::Bulk(json),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorFnList => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[]) {
+                        return err;
+                    }
+                    match engine.fn_list(tid) {
+                        Ok(list) => Reply::Array(
+                            list.into_iter()
+                                .map(|s| Reply::Bulk(s.into_bytes()))
+                                .collect(),
+                        ),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorFnDel { name } => {
+                    if let Some(err) = check_rbac(principal, Permission::Ops, &[]) {
+                        return err;
+                    }
+                    match engine.fn_del(tid, &name) {
+                        Ok(removed) => Reply::Integer(i64::from(removed)),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
                 Command::QorAuditVerify => {
                     if let Some(err) = check_rbac(principal, Permission::Ops, &[]) {
                         engine.audit_record(

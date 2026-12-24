@@ -82,6 +82,8 @@ pub(crate) struct TenantRuntime {
     pub(crate) queues: Mutex<JobQueueStore>,
     pub(crate) streams: Mutex<StreamStore>,
     pub(crate) timeseries: Mutex<TimeSeriesStore>,
+    pub(crate) hnsw: RwLock<HashMap<String, crate::hnsw::HnswIndex>>,
+    pub(crate) functions: RwLock<crate::functions::FunctionRegistry>,
 }
 
 pub struct QorkvEngine {
@@ -139,6 +141,8 @@ impl QorkvEngine {
                     queues: Mutex::new(JobQueueStore::default()),
                     streams: Mutex::new(StreamStore::default()),
                     timeseries: Mutex::new(TimeSeriesStore::default()),
+                    hnsw: RwLock::new(HashMap::new()),
+                    functions: RwLock::new(crate::functions::FunctionRegistry::default()),
                 },
             );
         }

@@ -294,6 +294,35 @@ pub enum Command {
     QorBackupVerify {
         label: String,
     },
+    QorHnswAdd {
+        index: String,
+        id: String,
+        vector: Vec<f32>,
+    },
+    QorHnswSearch {
+        index: String,
+        query: Vec<f32>,
+        k: usize,
+        ef: Option<usize>,
+    },
+    QorHnswDel {
+        index: String,
+        id: String,
+    },
+    QorHnswInfo {
+        index: String,
+    },
+    QorFnRegister {
+        spec_json: Vec<u8>,
+    },
+    QorFnCall {
+        name: String,
+        args: Vec<String>,
+    },
+    QorFnList,
+    QorFnDel {
+        name: String,
+    },
     QorAuditVerify,
     QorMetrics,
     QorHotKeys {

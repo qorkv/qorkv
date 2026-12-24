@@ -764,6 +764,138 @@ impl QorkvEngine {
         .map_err(|e| CoreError::Codec(e.to_string()))
     }
 
+    // ---- v2.1.0: Pure-Rust HNSW O(log N) ANN Vector Index ----
+
+    pub fn hnsw_add(
+        &self,
+        tenant: TenantId,
+        index: &str,
+        id: &str,
+        vec: &[f32],
+    ) -> Result<bool, CoreError> {
+        self.ensure_writable()?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut map = rt
+            .hnsw
+            .write()
+            .map_err(|_| CoreError::Io(std::io::Error::other("hnsw lock poisoned")))?;
+        let idx = match map.get_mut(index) {
+            Some(i) => i,
+            None => {
+                let created = crate::hnsw::HnswIndex::new(vec.len())?;
+                map.insert(index.to_string(), created);
+                map.get_mut(index)
+                    .ok_or_else(|| CoreError::Codec("hnsw init failed".into()))?
+            }
+        };
+        idx.insert(id, vec)
+    }
+
+    pub fn hnsw_search(
+        &self,
+        tenant: TenantId,
+        index: &str,
+        query: &[f32],
+        k: usize,
+        ef: Option<usize>,
+    ) -> Result<Vec<u8>, CoreError> {
+        let rt = self.tenant_rt(tenant)?;
+        let map = rt
+            .hnsw
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("hnsw lock poisoned")))?;
+        let Some(idx) = map.get(index) else {
+            return Ok(b"[]".to_vec());
+        };
+        let matches = idx.search(query, k, ef)?;
+        serde_json::to_vec(&matches).map_err(|e| CoreError::Codec(e.to_string()))
+    }
+
+    pub fn hnsw_del(&self, tenant: TenantId, index: &str, id: &str) -> Result<bool, CoreError> {
+        self.ensure_writable()?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut map = rt
+            .hnsw
+            .write()
+            .map_err(|_| CoreError::Io(std::io::Error::other("hnsw lock poisoned")))?;
+        Ok(map.get_mut(index).map(|i| i.delete(id)).unwrap_or(false))
+    }
+
+    pub fn hnsw_info(&self, tenant: TenantId, index: &str) -> Result<Vec<u8>, CoreError> {
+        let rt = self.tenant_rt(tenant)?;
+        let map = rt
+            .hnsw
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("hnsw lock poisoned")))?;
+        match map.get(index) {
+            Some(i) => serde_json::to_vec(&i.stats()).map_err(|e| CoreError::Codec(e.to_string())),
+            None => Ok(b"{}".to_vec()),
+        }
+    }
+
+    // ---- v2.1.0: Sandboxed Atomic Server-Side Functions (Redis Lua Alternative) ----
+
+    pub fn fn_register(&self, tenant: TenantId, spec_json: &[u8]) -> Result<(), CoreError> {
+        self.ensure_writable()?;
+        let spec: crate::functions::FunctionSpec = serde_json::from_slice(spec_json)
+            .map_err(|e| CoreError::Codec(format!("invalid function JSON: {e}")))?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut reg = rt
+            .functions
+            .write()
+            .map_err(|_| CoreError::Io(std::io::Error::other("functions lock poisoned")))?;
+        reg.register(spec)
+    }
+
+    pub fn fn_list(&self, tenant: TenantId) -> Result<Vec<String>, CoreError> {
+        let rt = self.tenant_rt(tenant)?;
+        let reg = rt
+            .functions
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("functions lock poisoned")))?;
+        Ok(reg.list())
+    }
+
+    pub fn fn_del(&self, tenant: TenantId, name: &str) -> Result<bool, CoreError> {
+        self.ensure_writable()?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut reg = rt
+            .functions
+            .write()
+            .map_err(|_| CoreError::Io(std::io::Error::other("functions lock poisoned")))?;
+        Ok(reg.delete(name))
+    }
+
+    pub fn fn_call(
+        &self,
+        tenant: TenantId,
+        name: &str,
+        args: &[String],
+    ) -> Result<Vec<u8>, CoreError> {
+        self.ensure_writable()?;
+        let rt = self.tenant_rt(tenant)?;
+        let reg = rt
+            .functions
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("functions lock poisoned")))?;
+        let mut ctx = (self, tenant);
+        let res = reg.execute(
+            name,
+            args,
+            &mut ctx,
+            |(eng, tid), k| {
+                eng.get(*tid, k)
+                    .ok()
+                    .flatten()
+                    .and_then(|b| String::from_utf8(b).ok())
+            },
+            |(eng, tid), k, v| {
+                let _ = eng.set(*tid, k, v.as_bytes(), None, false);
+            },
+        )?;
+        serde_json::to_vec(&res).map_err(|e| CoreError::Codec(e.to_string()))
+    }
+
     /// Rewrites live WarmDisk pointers for a tenant into a compacted slab file, reclaiming dead space.
     pub fn compact_tenant_disk(&self, tenant: TenantId) -> Result<(usize, usize), CoreError> {
         let rt = self.tenant_rt(tenant)?;
