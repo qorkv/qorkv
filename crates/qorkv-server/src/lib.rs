@@ -5,6 +5,7 @@ pub mod pg_proxy;
 pub mod pubsub;
 pub mod replication_client;
 pub mod security_guard;
+pub mod singleflight;
 pub mod studio;
 pub mod tls;
 pub mod webhook_sink;

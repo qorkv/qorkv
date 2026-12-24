@@ -1,0 +1,31 @@
+# QorStack: All-in-One High-Speed Web & Data Stack (QorKV v2.9.0 + MySQL/PostgreSQL Proxy + Studio)
+# Launch with: docker compose -f deploy/qor-stack/docker-compose.yml up -d
+services:
+  qorkv:
+    image: qorkv/qorkv:2.9.0
+    container_name: qorstack-qorkv
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:6381:6381"   # Redis/Valkey RESP2/3
+      - "127.0.0.1:6382:6382"   # Native Binary MessagePack
+      - "127.0.0.1:9121:9121"   # QorKV Studio UI, /metrics, /api/v1/proxies & /api/v1/topics
+      - "127.0.0.1:3306:3306"   # Transparent MySQL 5.x-8.x Proxy + Read-Through Cache + CDC
+      - "127.0.0.1:5432:5432"   # Transparent PostgreSQL 9.x-17.x Proxy + Read-Through Cache + CDC
+    volumes:
+      - qorkv_data:/qorkv/qorkv_data
+      - qorkv_run:/run/qorkv
+      - ../../config/qorkv.example.toml:/qorkv/config/qorkv.toml:ro
+      - ../../config/mysql_profiles:/qorkv/config/mysql_profiles:ro
+      - ../../config/pg_profiles:/qorkv/config/pg_profiles:ro
+    command:
+      - "--config"
+      - "/qorkv/config/qorkv.toml"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:9121/studio >/dev/null 2>&1 || exit 1"]
+      interval: 15s
+      timeout: 3s
+      retries: 3
+
+volumes:
+  qorkv_data:
+  qorkv_run:

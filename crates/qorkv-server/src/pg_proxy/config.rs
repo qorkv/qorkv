@@ -70,6 +70,12 @@ pub struct PgListenerConfig {
     pub cache_key_prefix: Option<String>,
     #[serde(default)]
     pub cdc_channel_prefix: Option<String>,
+    /// Threshold in milliseconds to flag slow upstream SQL queries in metrics/logs (default 200ms, 0 disables).
+    #[serde(default = "default_slow_query_ms")]
+    pub slow_query_ms: u64,
+    /// Max wait in milliseconds for Singleflight followers during a cache stampede (default 1500ms).
+    #[serde(default = "default_singleflight_wait_ms")]
+    pub singleflight_wait_ms: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -93,6 +99,14 @@ fn default_max_cache_bytes() -> usize {
 
 fn default_cdc_topic_partitions() -> u32 {
     4
+}
+
+fn default_slow_query_ms() -> u64 {
+    200
+}
+
+fn default_singleflight_wait_ms() -> u64 {
+    1500
 }
 
 fn matches_pattern(table_lower: &str, rule: &str) -> bool {

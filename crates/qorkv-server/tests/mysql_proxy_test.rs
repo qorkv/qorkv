@@ -343,6 +343,8 @@ async fn mysql5_proxy_handshake_cache_invalidation_cdc_and_tx_passthrough() {
             replica_user: None,
             replica_password: None,
             cache_prepared_statements: true,
+            slow_query_ms: 200,
+            singleflight_wait_ms: 1500,
         },
         proxy_listener,
     )
@@ -509,6 +511,8 @@ async fn mysql_proxy_v24_read_write_split_and_prepared_statement_cache() {
             replica_user: Some("ro_user".into()),
             replica_password: Some("ro_pass".into()),
             cache_prepared_statements: true,
+            slow_query_ms: 200,
+            singleflight_wait_ms: 1500,
         },
         proxy_listener,
     )

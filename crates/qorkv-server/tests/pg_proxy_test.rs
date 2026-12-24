@@ -290,6 +290,8 @@ async fn pg_v3_proxy_handshake_cache_invalidation_cdc_tx_and_extended_query() {
             replica_database: None,
             cache_key_prefix: None,
             cdc_channel_prefix: None,
+            slow_query_ms: 200,
+            singleflight_wait_ms: 1500,
         },
         proxy_listener,
     )
@@ -499,6 +501,8 @@ async fn pg_v3_proxy_read_write_split_and_zero_etl_search_epoch_sync() {
             replica_database: Some("app".into()),
             cache_key_prefix: None,
             cdc_channel_prefix: None,
+            slow_query_ms: 200,
+            singleflight_wait_ms: 1500,
         },
         proxy_listener,
     )

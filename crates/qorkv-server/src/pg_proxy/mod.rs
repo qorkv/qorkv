@@ -15,6 +15,7 @@ pub mod replica;
 
 use crate::mysql_proxy::sql_classifier::{classify_sql, SqlKind};
 use crate::pubsub::PubSubBroker;
+use crate::singleflight::{FlightRole, SingleflightGroup};
 use config::PgListenerConfig;
 use metrics::{PgProxyMetrics, PgProxyMetricsRegistry};
 use packet::{
@@ -30,7 +31,7 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -58,6 +59,7 @@ pub async fn serve_pg_proxy_listener(
 
     let m_bg = Arc::clone(&m);
     let replica_rr = Arc::new(AtomicUsize::new(0));
+    let singleflight = Arc::new(SingleflightGroup::default());
     tokio::spawn(async move {
         loop {
             let (client, _) = match listener.accept().await {
@@ -73,8 +75,9 @@ pub async fn serve_pg_proxy_listener(
             let met = Arc::clone(&m_bg);
             let c = Arc::clone(&cfg);
             let rr = Arc::clone(&replica_rr);
+            let sf = Arc::clone(&singleflight);
             tokio::spawn(async move {
-                let _ = handle_pg_connection(client, eng, brk, met, c, tenant_id, rr).await;
+                let _ = handle_pg_connection(client, eng, brk, met, c, tenant_id, rr, sf).await;
             });
         }
     });
@@ -82,6 +85,7 @@ pub async fn serve_pg_proxy_listener(
     m
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_pg_connection(
     mut client: TcpStream,
     engine: Arc<QorkvEngine>,
@@ -90,6 +94,7 @@ async fn handle_pg_connection(
     cfg: Arc<PgListenerConfig>,
     tenant_id: TenantId,
     replica_rr: Arc<AtomicUsize>,
+    singleflight: Arc<SingleflightGroup>,
 ) -> io::Result<()> {
     let mut upstream = match TcpStream::connect(&cfg.upstream_addr).await {
         Ok(s) => {
@@ -208,7 +213,30 @@ async fn handle_pg_connection(
                         }
                     }
 
+                    let _leader_guard = match singleflight.enter(&cache_key) {
+                        FlightRole::Leader(guard) => Some(guard),
+                        FlightRole::Follower(notify) => {
+                            let wait =
+                                Duration::from_millis(cfg.singleflight_wait_ms.clamp(50, 10_000));
+                            if SingleflightGroup::wait_follower(notify, wait).await {
+                                if let Ok(Some(cached)) = engine.get(tenant_id, &cache_key) {
+                                    if let Some(msgs) = decode_cached_pg_messages(&cached) {
+                                        for m in &msgs {
+                                            write_pg_message(&mut client, m).await?;
+                                        }
+                                        client.flush().await?;
+                                        metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
+                                        metrics.stampede_coalesced.fetch_add(1, Ordering::Relaxed);
+                                        continue;
+                                    }
+                                }
+                            }
+                            None
+                        }
+                    };
+
                     metrics.cache_misses.fetch_add(1, Ordering::Relaxed);
+                    let started = Instant::now();
                     let outcome = execute_pg_read_with_replica_fallback(
                         &mut upstream,
                         &mut replica_conn,
@@ -222,6 +250,11 @@ async fn handle_pg_connection(
                         &metrics,
                     )
                     .await?;
+                    if cfg.slow_query_ms > 0
+                        && started.elapsed().as_millis() as u64 >= cfg.slow_query_ms
+                    {
+                        metrics.slow_queries.fetch_add(1, Ordering::Relaxed);
+                    }
                     in_transaction = outcome.in_transaction;
 
                     if let Some(captured) = outcome.captured {

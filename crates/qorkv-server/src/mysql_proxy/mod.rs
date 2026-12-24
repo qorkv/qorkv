@@ -13,6 +13,7 @@ pub mod replica;
 pub mod sql_classifier;
 
 use crate::pubsub::PubSubBroker;
+use crate::singleflight::{FlightRole, SingleflightGroup};
 use config::MysqlListenerConfig;
 use metrics::{MysqlProxyMetrics, MysqlProxyMetricsRegistry};
 use packet::{
@@ -29,7 +30,7 @@ use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
 
@@ -64,6 +65,7 @@ pub async fn serve_mysql_proxy_listener(
 
     let m_bg = Arc::clone(&m);
     let replica_rr = Arc::new(AtomicUsize::new(0));
+    let singleflight = Arc::new(SingleflightGroup::default());
     tokio::spawn(async move {
         loop {
             let (client, _) = match listener.accept().await {
@@ -79,8 +81,9 @@ pub async fn serve_mysql_proxy_listener(
             let met = Arc::clone(&m_bg);
             let c = Arc::clone(&cfg);
             let rr = Arc::clone(&replica_rr);
+            let sf = Arc::clone(&singleflight);
             tokio::spawn(async move {
-                let _ = handle_mysql_connection(client, eng, brk, met, c, tenant_id, rr).await;
+                let _ = handle_mysql_connection(client, eng, brk, met, c, tenant_id, rr, sf).await;
             });
         }
     });
@@ -88,6 +91,7 @@ pub async fn serve_mysql_proxy_listener(
     m
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_mysql_connection(
     mut client: TcpStream,
     engine: Arc<QorkvEngine>,
@@ -96,6 +100,7 @@ async fn handle_mysql_connection(
     cfg: Arc<MysqlListenerConfig>,
     tenant_id: TenantId,
     replica_rr: Arc<AtomicUsize>,
+    singleflight: Arc<SingleflightGroup>,
 ) -> io::Result<()> {
     let mut upstream = match TcpStream::connect(&cfg.upstream_addr).await {
         Ok(s) => {
@@ -478,8 +483,32 @@ async fn handle_mysql_connection(
                     }
                 }
 
-                // 2. Cache MISS -> Read/Write Split to healthy Read-Replica (with automatic Primary failback)
+                // 2. Singleflight Stampede Protection: coalesce concurrent misses for the same hot SQL key
+                let _leader_guard = match singleflight.enter(&cache_key) {
+                    FlightRole::Leader(guard) => Some(guard),
+                    FlightRole::Follower(notify) => {
+                        let wait =
+                            Duration::from_millis(cfg.singleflight_wait_ms.clamp(50, 10_000));
+                        if SingleflightGroup::wait_follower(notify, wait).await {
+                            if let Ok(Some(cached_bytes)) = engine.get(tenant_id, &cache_key) {
+                                if let Some(pkts) = decode_cached_packets(&cached_bytes) {
+                                    for pkt in &pkts {
+                                        write_packet(&mut client, pkt).await?;
+                                    }
+                                    client.flush().await?;
+                                    metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
+                                    metrics.stampede_coalesced.fetch_add(1, Ordering::Relaxed);
+                                    continue;
+                                }
+                            }
+                        }
+                        None
+                    }
+                };
+
+                // 3. Cache MISS -> Read/Write Split to healthy Read-Replica (with automatic Primary failback)
                 metrics.cache_misses.fetch_add(1, Ordering::Relaxed);
+                let started = Instant::now();
                 let outcome = execute_read_with_replica_fallback(
                     &mut upstream,
                     &mut replica_conn,
@@ -495,6 +524,11 @@ async fn handle_mysql_connection(
                     &metrics,
                 )
                 .await?;
+                if cfg.slow_query_ms > 0
+                    && started.elapsed().as_millis() as u64 >= cfg.slow_query_ms
+                {
+                    metrics.slow_queries.fetch_add(1, Ordering::Relaxed);
+                }
 
                 if let Some(captured) = outcome.captured_packets {
                     let encoded = encode_cached_packets(&captured);
