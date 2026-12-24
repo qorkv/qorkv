@@ -7,9 +7,9 @@ on:
   workflow_dispatch:
     inputs:
       tag:
-        description: 'Release tag to publish (e.g. v1.7.0)'
+        description: 'Release tag to publish (e.g. v1.9.0)'
         required: false
-        default: 'v1.7.0'
+        default: 'v1.9.0'
 
 permissions:
   contents: write
@@ -67,11 +67,14 @@ jobs:
         env:
           TWINE_USERNAME: __token__
           TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
+          TAG_NAME: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           if [ -z "$TWINE_PASSWORD" ]; then
             echo "PYPI_API_TOKEN not configured; skipping PyPI publish."
             exit 0
           fi
+          VER="${TAG_NAME#v}"
+          sed -i "s/^version = \".*\"/version = \"${VER}\"/" pyproject.toml
           python -m pip install --upgrade build twine
           python -m build
           twine upload --skip-existing dist/*
@@ -89,12 +92,23 @@ jobs:
         working-directory: clients/node
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          TAG_NAME: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           if [ -z "$NODE_AUTH_TOKEN" ]; then
             echo "NPM_TOKEN not configured; skipping npm publish."
             exit 0
           fi
-          npm publish --access public
+          VER="${TAG_NAME#v}"
+          npm version "$VER" --no-git-tag-version --allow-same-version
+          OUT=$(npm publish --access public 2>&1) || {
+            echo "$OUT"
+            if echo "$OUT" | grep -qiE "previously published|cannot publish over"; then
+              echo "Version ${VER} already on npm; skipping."
+              exit 0
+            fi
+            exit 1
+          }
+          echo "$OUT"
 
   publish-crates:
     name: Publish Rust SDK (crates.io)
@@ -106,12 +120,23 @@ jobs:
         working-directory: clients/rust
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          TAG_NAME: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           if [ -z "$CARGO_REGISTRY_TOKEN" ]; then
             echo "CARGO_REGISTRY_TOKEN not configured; skipping crates.io publish."
             exit 0
           fi
-          cargo publish --allow-dirty
+          VER="${TAG_NAME#v}"
+          sed -i "s/^version = \".*\"/version = \"${VER}\"/" Cargo.toml
+          OUT=$(cargo publish --allow-dirty 2>&1) || {
+            echo "$OUT"
+            if echo "$OUT" | grep -qi "already exists"; then
+              echo "Crate version ${VER} already on crates.io; skipping."
+              exit 0
+            fi
+            exit 1
+          }
+          echo "$OUT"
 
   publish-nuget:
     name: Publish .NET SDK (NuGet)
@@ -151,8 +176,10 @@ jobs:
         working-directory: clients/dotnet
         env:
           NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY || secrets.NUGET_API_KEY }}
+          TAG_NAME: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
-          dotnet pack -c Release -o nupkg
+          VER="${TAG_NAME#v}"
+          dotnet pack -c Release -p:PackageVersion="$VER" -o nupkg
           dotnet nuget push nupkg/*.nupkg --api-key "$NUGET_API_KEY" --source https://api.nuget.org/v3/index.json --skip-duplicate
 
   publish-rubygems:
@@ -167,10 +194,21 @@ jobs:
         working-directory: clients/ruby
         env:
           GEM_HOST_API_KEY: ${{ secrets.RUBYGEMS_API_KEY }}
+          TAG_NAME: ${{ github.event.inputs.tag || github.ref_name }}
         run: |
           if [ -z "$GEM_HOST_API_KEY" ]; then
             echo "RUBYGEMS_API_KEY not configured; skipping RubyGems publish."
             exit 0
           fi
+          VER="${TAG_NAME#v}"
+          sed -i "s/spec.version *= *\".*\"/spec.version       = \"${VER}\"/" qorkv.gemspec
           gem build qorkv.gemspec
-          gem push qorkv-*.gem
+          OUT=$(gem push qorkv-*.gem 2>&1) || {
+            echo "$OUT"
+            if echo "$OUT" | grep -qi "repushing"; then
+              echo "Gem version ${VER} already on RubyGems; skipping."
+              exit 0
+            fi
+            exit 1
+          }
+          echo "$OUT"
