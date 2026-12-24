@@ -84,6 +84,8 @@ pub(crate) struct TenantRuntime {
     pub(crate) timeseries: Mutex<TimeSeriesStore>,
     pub(crate) hnsw: RwLock<HashMap<String, crate::hnsw::HnswIndex>>,
     pub(crate) functions: RwLock<crate::functions::FunctionRegistry>,
+    pub(crate) semantic: RwLock<crate::semantic_cache::SemanticCacheStore>,
+    pub(crate) geo: RwLock<crate::geo::GeoStore>,
 }
 
 pub struct QorkvEngine {
@@ -143,6 +145,8 @@ impl QorkvEngine {
                     timeseries: Mutex::new(TimeSeriesStore::default()),
                     hnsw: RwLock::new(HashMap::new()),
                     functions: RwLock::new(crate::functions::FunctionRegistry::default()),
+                    semantic: RwLock::new(crate::semantic_cache::SemanticCacheStore::default()),
+                    geo: RwLock::new(crate::geo::GeoStore::default()),
                 },
             );
         }

@@ -1373,6 +1373,133 @@ fn parse_args(args: Vec<Vec<u8>>) -> Result<Command, ProtoError> {
                 name: as_str(&args[1])?,
             })
         }
+        "QOR.SEMANTIC.SET" => {
+            if args.len() < 4 || args.len() > 5 {
+                return Err(ProtoError::WrongArity("QOR.SEMANTIC.SET".to_string()));
+            }
+            let vector = parse_f32_vector(&args[2])?;
+            let ttl_ms = if args.len() == 5 {
+                Some(
+                    as_str(&args[4])?
+                        .parse::<u64>()
+                        .map_err(|_| ProtoError::Malformed("invalid ttl_ms".to_string()))?,
+                )
+            } else {
+                None
+            };
+            Ok(Command::QorSemanticSet {
+                id: as_str(&args[1])?,
+                vector,
+                response: as_str(&args[3])?,
+                ttl_ms,
+            })
+        }
+        "QOR.SEMANTIC.GET" => {
+            if args.len() < 2 || args.len() > 3 {
+                return Err(ProtoError::WrongArity("QOR.SEMANTIC.GET".to_string()));
+            }
+            let query = parse_f32_vector(&args[1])?;
+            let threshold = if args.len() == 3 {
+                as_str(&args[2])?
+                    .parse::<f32>()
+                    .map_err(|_| ProtoError::Malformed("invalid threshold".to_string()))?
+            } else {
+                0.94
+            };
+            Ok(Command::QorSemanticGet { query, threshold })
+        }
+        "GEOADD" => {
+            if args.len() != 5 {
+                return Err(ProtoError::WrongArity("GEOADD".to_string()));
+            }
+            let lon = as_str(&args[2])?
+                .parse::<f64>()
+                .map_err(|_| ProtoError::Malformed("invalid lon".to_string()))?;
+            let lat = as_str(&args[3])?
+                .parse::<f64>()
+                .map_err(|_| ProtoError::Malformed("invalid lat".to_string()))?;
+            Ok(Command::GeoAdd {
+                key: as_str(&args[1])?,
+                lon,
+                lat,
+                member: as_str(&args[4])?,
+            })
+        }
+        "GEODIST" => {
+            if args.len() != 4 {
+                return Err(ProtoError::WrongArity("GEODIST".to_string()));
+            }
+            Ok(Command::GeoDist {
+                key: as_str(&args[1])?,
+                m1: as_str(&args[2])?,
+                m2: as_str(&args[3])?,
+            })
+        }
+        "GEOSEARCH" => {
+            if args.len() < 5 || args.len() > 6 {
+                return Err(ProtoError::WrongArity("GEOSEARCH".to_string()));
+            }
+            let lon = as_str(&args[2])?
+                .parse::<f64>()
+                .map_err(|_| ProtoError::Malformed("invalid lon".to_string()))?;
+            let lat = as_str(&args[3])?
+                .parse::<f64>()
+                .map_err(|_| ProtoError::Malformed("invalid lat".to_string()))?;
+            let radius_km = as_str(&args[4])?
+                .parse::<f64>()
+                .map_err(|_| ProtoError::Malformed("invalid radius_km".to_string()))?;
+            let limit = if args.len() == 6 {
+                as_str(&args[5])?
+                    .parse::<usize>()
+                    .map_err(|_| ProtoError::Malformed("invalid limit".to_string()))?
+            } else {
+                20
+            };
+            Ok(Command::GeoSearch {
+                key: as_str(&args[1])?,
+                lon,
+                lat,
+                radius_km,
+                limit,
+            })
+        }
+        "JSON.SET" => {
+            if args.len() != 4 {
+                return Err(ProtoError::WrongArity("JSON.SET".to_string()));
+            }
+            Ok(Command::JsonSet {
+                key: as_str(&args[1])?,
+                path: as_str(&args[2])?,
+                value_json: args[3].clone(),
+            })
+        }
+        "JSON.GET" => {
+            if args.len() < 2 || args.len() > 3 {
+                return Err(ProtoError::WrongArity("JSON.GET".to_string()));
+            }
+            let path = if args.len() == 3 {
+                as_str(&args[2])?
+            } else {
+                "$".to_string()
+            };
+            Ok(Command::JsonGet {
+                key: as_str(&args[1])?,
+                path,
+            })
+        }
+        "JSON.NUMINCRBY" => {
+            if args.len() != 4 {
+                return Err(ProtoError::WrongArity("JSON.NUMINCRBY".to_string()));
+            }
+            let delta = as_str(&args[3])?
+                .parse::<f64>()
+                .map_err(|_| ProtoError::Malformed("invalid delta".to_string()))?;
+            Ok(Command::JsonNumIncrBy {
+                key: as_str(&args[1])?,
+                path: as_str(&args[2])?,
+                delta,
+            })
+        }
         "SUBSCRIBE" => {
             if args.len() < 2 {
                 return Err(ProtoError::WrongArity("SUBSCRIBE".to_string()));

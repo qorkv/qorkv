@@ -1579,6 +1579,101 @@ fn execute_command_with_broker(
                         Err(e) => Reply::Error(format!("ERR {e}")),
                     }
                 }
+                Command::QorSemanticSet {
+                    id,
+                    vector,
+                    response,
+                    ttl_ms,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&id]) {
+                        return err;
+                    }
+                    match engine.semantic_set(tid, &id, &vector, response, ttl_ms) {
+                        Ok(()) => Reply::Simple("OK".to_string()),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorSemanticGet { query, threshold } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[]) {
+                        return err;
+                    }
+                    match engine.semantic_get(tid, &query, threshold) {
+                        Ok(Some(json)) => Reply::Bulk(json),
+                        Ok(None) => Reply::Nil,
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::GeoAdd {
+                    key,
+                    lon,
+                    lat,
+                    member,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&key]) {
+                        return err;
+                    }
+                    match engine.geo_add(tid, &key, lon, lat, &member) {
+                        Ok(is_new) => Reply::Integer(i64::from(is_new)),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::GeoDist { key, m1, m2 } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&key]) {
+                        return err;
+                    }
+                    match engine.geo_dist(tid, &key, &m1, &m2) {
+                        Ok(Some(d)) => Reply::Bulk(format!("{d:.4}").into_bytes()),
+                        Ok(None) => Reply::Nil,
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::GeoSearch {
+                    key,
+                    lon,
+                    lat,
+                    radius_km,
+                    limit,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&key]) {
+                        return err;
+                    }
+                    match engine.geo_search(tid, &key, lon, lat, radius_km, limit) {
+                        Ok(json) => Reply::Bulk(json),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::JsonSet {
+                    key,
+                    path,
+                    value_json,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&key]) {
+                        return err;
+                    }
+                    match engine.json_set_path(tid, &key, &path, &value_json) {
+                        Ok(()) => Reply::Simple("OK".to_string()),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::JsonGet { key, path } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&key]) {
+                        return err;
+                    }
+                    match engine.json_get_path(tid, &key, &path) {
+                        Ok(Some(json)) => Reply::Bulk(json),
+                        Ok(None) => Reply::Nil,
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::JsonNumIncrBy { key, path, delta } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&key]) {
+                        return err;
+                    }
+                    match engine.json_numincrby_path(tid, &key, &path, delta) {
+                        Ok(val) => Reply::Bulk(format!("{val}").into_bytes()),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
                 Command::QorAuditVerify => {
                     if let Some(err) = check_rbac(principal, Permission::Ops, &[]) {
                         engine.audit_record(

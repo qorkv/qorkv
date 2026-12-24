@@ -323,6 +323,48 @@ pub enum Command {
     QorFnDel {
         name: String,
     },
+    QorSemanticSet {
+        id: String,
+        vector: Vec<f32>,
+        response: String,
+        ttl_ms: Option<u64>,
+    },
+    QorSemanticGet {
+        query: Vec<f32>,
+        threshold: f32,
+    },
+    GeoAdd {
+        key: String,
+        lon: f64,
+        lat: f64,
+        member: String,
+    },
+    GeoDist {
+        key: String,
+        m1: String,
+        m2: String,
+    },
+    GeoSearch {
+        key: String,
+        lon: f64,
+        lat: f64,
+        radius_km: f64,
+        limit: usize,
+    },
+    JsonSet {
+        key: String,
+        path: String,
+        value_json: Vec<u8>,
+    },
+    JsonGet {
+        key: String,
+        path: String,
+    },
+    JsonNumIncrBy {
+        key: String,
+        path: String,
+        delta: f64,
+    },
     QorAuditVerify,
     QorMetrics,
     QorHotKeys {

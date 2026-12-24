@@ -896,6 +896,136 @@ impl QorkvEngine {
         serde_json::to_vec(&res).map_err(|e| CoreError::Codec(e.to_string()))
     }
 
+    // ---- v2.2.0: Semantic LLM Cache, GeoSpatial & Native JSONPath ----
+
+    pub fn semantic_set(
+        &self,
+        tenant: TenantId,
+        id: &str,
+        vec: &[f32],
+        response: String,
+        ttl_ms: Option<u64>,
+    ) -> Result<(), CoreError> {
+        self.ensure_writable()?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut sc = rt
+            .semantic
+            .write()
+            .map_err(|_| CoreError::Io(std::io::Error::other("semantic lock poisoned")))?;
+        sc.set(id, vec, response, ttl_ms, Self::now_ms())
+    }
+
+    pub fn semantic_get(
+        &self,
+        tenant: TenantId,
+        query: &[f32],
+        threshold: f32,
+    ) -> Result<Option<Vec<u8>>, CoreError> {
+        let rt = self.tenant_rt(tenant)?;
+        let sc = rt
+            .semantic
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("semantic lock poisoned")))?;
+        match sc.get(query, threshold, Self::now_ms())? {
+            Some(hit) => serde_json::to_vec(&hit)
+                .map(Some)
+                .map_err(|e| CoreError::Codec(e.to_string())),
+            None => Ok(None),
+        }
+    }
+
+    pub fn geo_add(
+        &self,
+        tenant: TenantId,
+        key: &str,
+        lon: f64,
+        lat: f64,
+        member: &str,
+    ) -> Result<bool, CoreError> {
+        self.ensure_writable()?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut g = rt
+            .geo
+            .write()
+            .map_err(|_| CoreError::Io(std::io::Error::other("geo lock poisoned")))?;
+        g.add(key, lon, lat, member)
+    }
+
+    pub fn geo_dist(
+        &self,
+        tenant: TenantId,
+        key: &str,
+        m1: &str,
+        m2: &str,
+    ) -> Result<Option<f64>, CoreError> {
+        let rt = self.tenant_rt(tenant)?;
+        let g = rt
+            .geo
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("geo lock poisoned")))?;
+        Ok(g.dist_km(key, m1, m2))
+    }
+
+    pub fn geo_search(
+        &self,
+        tenant: TenantId,
+        key: &str,
+        lon: f64,
+        lat: f64,
+        radius_km: f64,
+        limit: usize,
+    ) -> Result<Vec<u8>, CoreError> {
+        let rt = self.tenant_rt(tenant)?;
+        let g = rt
+            .geo
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("geo lock poisoned")))?;
+        let hits = g.search_radius(key, lon, lat, radius_km, limit)?;
+        serde_json::to_vec(&hits).map_err(|e| CoreError::Codec(e.to_string()))
+    }
+
+    pub fn json_set_path(
+        &self,
+        tenant: TenantId,
+        key: &str,
+        path: &str,
+        value_json: &[u8],
+    ) -> Result<(), CoreError> {
+        self.ensure_writable()?;
+        let existing = self.get(tenant, key)?;
+        let updated = crate::json_path::json_set(existing.as_deref(), path, value_json)?;
+        self.set(tenant, key, &updated, None, false)?;
+        Ok(())
+    }
+
+    pub fn json_get_path(
+        &self,
+        tenant: TenantId,
+        key: &str,
+        path: &str,
+    ) -> Result<Option<Vec<u8>>, CoreError> {
+        let Some(existing) = self.get(tenant, key)? else {
+            return Ok(None);
+        };
+        crate::json_path::json_get(&existing, path)
+    }
+
+    pub fn json_numincrby_path(
+        &self,
+        tenant: TenantId,
+        key: &str,
+        path: &str,
+        delta: f64,
+    ) -> Result<f64, CoreError> {
+        self.ensure_writable()?;
+        let existing = self
+            .get(tenant, key)?
+            .ok_or_else(|| CoreError::Codec("key not found".into()))?;
+        let (updated, next) = crate::json_path::json_numincrby(&existing, path, delta)?;
+        self.set(tenant, key, &updated, None, false)?;
+        Ok(next)
+    }
+
     /// Rewrites live WarmDisk pointers for a tenant into a compacted slab file, reclaiming dead space.
     pub fn compact_tenant_disk(&self, tenant: TenantId) -> Result<(usize, usize), CoreError> {
         let rt = self.tenant_rt(tenant)?;
