@@ -1,0 +1,35 @@
+# Generic YAML Profile: Legacy Web Application / CMS / E-Commerce (MySQL 5.x–8.x / MariaDB)
+# Usage:
+#   qorkv-server --config config/qorkv.example.toml --mysql-proxy-config config/mysql_profiles/legacy_web_app.yml
+listeners:
+  - name: legacy-web-app
+    enabled: true
+    tenant: tenant_a
+    listen_addr: "127.0.0.1:3306"
+    upstream_addr: "127.0.0.1:3307"
+    cache_ttl_secs: 45
+    max_cache_bytes: 524288
+    # Cache all read-heavy catalog/content tables except sensitive/volatile ones
+    cacheable_tables:
+      - "*"
+    exclude_tables:
+      - sessions
+      - users_auth
+      - payments
+      - "audit_*"
+      - "tmp_*"
+    # Per-table TTL overrides (seconds)
+    table_ttls:
+      categories: 300
+      settings: 600
+      products: 30
+    # Queries containing these hints/markers always bypass cache (fail-open)
+    exclude_query_patterns:
+      - "SQL_NO_CACHE"
+      - "NO_QORKV_CACHE"
+    # Emit real-time JSON CDC events on committed INSERT/UPDATE/DELETE/REPLACE
+    cdc_tables:
+      - orders
+      - products
+      - customers
+    cdc_stream: true

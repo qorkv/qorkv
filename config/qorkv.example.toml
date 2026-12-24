@@ -19,16 +19,28 @@ enable_wal = true
 # poll_interval_ms = 25
 
 # Optional Transparent MySQL 5.x–8.x / MariaDB Wire-Protocol Proxy (Read-Through Cache + Write-Through Pub/Sub CDC)
+# Works with any legacy web app, ERP, desktop software, or game server — configurable via TOML, YAML (.yml/.yaml), or JSON (.json).
 # [mysql_proxy]
+# profile_files = [
+#   "mysql_profiles/legacy_web_app.yml",
+#   "mysql_profiles/desktop_erp.json",
+#   "mysql_profiles/realtime_app.toml",
+# ]
 #   [[mysql_proxy.listeners]]
+#   name = "default-app"
 #   enabled = true
 #   tenant = "tenant_a"
 #   listen_addr = "127.0.0.1:3306"
 #   upstream_addr = "127.0.0.1:3307"
 #   cache_ttl_secs = 30
 #   cacheable_tables = ["products", "categories", "players", "rankings"]
+#   exclude_tables = ["sessions", "audit_*"]
+#   exclude_query_patterns = ["SQL_NO_CACHE"]
 #   cdc_tables = ["orders", "players", "inventory"]
 #   cdc_stream = true # optional: also append CDC JSON events to <tenant>:cdc:stream:<table>
+#   [mysql_proxy.listeners.table_ttls]
+#   categories = 300
+#   products = 30
 
 [[tenants]]
 id = 1

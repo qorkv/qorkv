@@ -212,8 +212,12 @@ async fn handle_mysql_connection(
             SqlKind::CacheableSelect {
                 normalized_sql,
                 tables,
-            } if !in_transaction && tables.iter().all(|t| cfg.is_table_cacheable(t)) => {
-                let cache_key = query_cache_key(&cfg.tenant, &normalized_sql);
+            } if !in_transaction
+                && !cfg.is_query_excluded(&sql)
+                && tables.iter().all(|t| cfg.is_table_cacheable(t)) =>
+            {
+                let cache_ns = cfg.cache_namespace();
+                let cache_key = query_cache_key(&cache_ns, &normalized_sql);
 
                 // 1. Read-Through Cache HIT check in QorKV Hot RAM
                 if let Ok(Some(cached_bytes)) = engine.get(tenant_id, &cache_key) {
@@ -243,13 +247,14 @@ async fn handle_mysql_connection(
 
                 if let Some(captured) = outcome.captured_packets {
                     let encoded = encode_cached_packets(&captured);
-                    let ttl_ms = Some(cfg.cache_ttl_secs.saturating_mul(1000));
+                    let ttl_secs = cfg.effective_ttl_secs(&tables);
+                    let ttl_ms = Some(ttl_secs.saturating_mul(1000));
                     if engine
                         .set(tenant_id, &cache_key, &encoded, ttl_ms, false)
                         .is_ok()
                     {
                         for tbl in &tables {
-                            let idx_key = table_index_key(&cfg.tenant, tbl);
+                            let idx_key = table_index_key(&cache_ns, tbl);
                             let _ =
                                 engine.sadd(tenant_id, &idx_key, std::slice::from_ref(&cache_key));
                         }
@@ -272,7 +277,8 @@ async fn handle_mysql_connection(
 
                 // Only invalidate & emit CDC when MySQL confirmed OK (0x00)
                 if outcome.was_ok {
-                    invalidate_table(&engine, tenant_id, &cfg.tenant, &table, &metrics);
+                    let cache_ns = cfg.cache_namespace();
+                    invalidate_table(&engine, tenant_id, &cache_ns, &table, &metrics);
                     if cfg.is_table_cdc_enabled(&table) {
                         publish_cdc_event(
                             &engine,
@@ -516,7 +522,7 @@ async fn forward_generic_response(
     Ok(())
 }
 
-fn query_cache_key(tenant: &str, normalized_sql: &str) -> String {
+fn query_cache_key(cache_ns: &str, normalized_sql: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(normalized_sql.as_bytes());
     let digest = hasher.finalize();
@@ -525,21 +531,21 @@ fn query_cache_key(tenant: &str, normalized_sql: &str) -> String {
         use std::fmt::Write;
         let _ = write!(&mut hex, "{b:02x}");
     }
-    format!("{tenant}:mysql:q:{hex}")
+    format!("{cache_ns}:q:{hex}")
 }
 
-fn table_index_key(tenant: &str, table: &str) -> String {
-    format!("{tenant}:mysql:tbl:{table}")
+fn table_index_key(cache_ns: &str, table: &str) -> String {
+    format!("{cache_ns}:tbl:{table}")
 }
 
 fn invalidate_table(
     engine: &QorkvEngine,
     tenant_id: TenantId,
-    tenant_name: &str,
+    cache_ns: &str,
     table: &str,
     metrics: &MysqlProxyMetrics,
 ) {
-    let idx_key = table_index_key(tenant_name, table);
+    let idx_key = table_index_key(cache_ns, table);
     if let Ok(members) = engine.smembers(tenant_id, &idx_key) {
         let removed = if members.is_empty() {
             0
@@ -569,6 +575,7 @@ fn publish_cdc_event(
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
     let payload = serde_json::json!({
+        "profile": cfg.display_name(),
         "tenant": cfg.tenant,
         "table": table,
         "op": op,
@@ -577,12 +584,13 @@ fn publish_cdc_event(
     })
     .to_string();
 
-    let channel = format!("{}:cdc:{table}", cfg.tenant);
+    let cdc_ns = cfg.cdc_namespace();
+    let channel = format!("{cdc_ns}:{table}");
     broker.publish(tenant_id, &channel, payload.as_bytes().to_vec());
     metrics.cdc_published.fetch_add(1, Ordering::Relaxed);
 
     if cfg.cdc_stream {
-        let stream_key = format!("{}:cdc:stream:{table}", cfg.tenant);
+        let stream_key = format!("{cdc_ns}:stream:{table}");
         let _ = engine.xadd(
             tenant_id,
             &stream_key,

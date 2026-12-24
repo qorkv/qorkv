@@ -129,20 +129,17 @@ QorKV includes an optional, `#![forbid(unsafe_code)]`, transparent **MySQL Wire-
 - **Fail-Open Passthrough:** `HandshakeV10` / auth negotiation, TLS upgrades, transactions (`BEGIN`/`START TRANSACTION`/`SET autocommit=0` → `COMMIT`/`ROLLBACK`), `CALL`, `LAST_INSERT_ID()`, `FOR UPDATE`, prepared statements (`COM_STMT_*`), `BLOB` columns, and oversized resultsets bypass the cache byte-for-byte directly to upstream MySQL.
 - **Selective Read-Through Cache:** Pure `SELECT` queries targeting whitelisted tables (`cacheable_tables`) are served directly from QorKV Hot RAM (`<tenant>:mysql:q:<sha256(sql)>`) with a table reverse index (`<tenant>:mysql:tbl:<table>`).
 - **Write-Through Invalidation & Real-Time CDC:** `INSERT`, `UPDATE`, `DELETE`, and `REPLACE` queries always execute on real MySQL first. Only after MySQL returns an `OK` packet does QorKV invalidate the table's cached queries and publish a JSON event (`{tenant, table, op, timestamp, affected_rows}`) to Pub/Sub channel `<tenant>:cdc:<table>` (and optionally durable stream `<tenant>:cdc:stream:<table>`).
-- **Multi-Tenant & Observable:** Configure multiple `[[mysql_proxy.listeners]]` per instance and monitor `qorkv_mysql_proxy_cache_hits_total`, `cache_misses`, `passthrough_queries`, `invalidations`, `cdc_published`, and `upstream_errors` on `/metrics`.
+- **Multi-Tenant & Pluggable Profiles (JSON / YAML / TOML):** Works with any legacy web app (PHP/ASP/CMS), desktop software (ERP/Delphi/C++/.NET), or real-time game server. Configure inline or load external `.json`, `.yml`/`.yaml`, or `.toml` profile files via `mysql_proxy.profile_files` or `--mysql-proxy-config`, with per-table TTLs (`table_ttls`), blacklists (`exclude_tables`), query passthrough patterns (`exclude_query_patterns`), and custom key/CDC prefixes. Monitor all counters on `/metrics`.
 
-```toml
-[[mysql_proxy.listeners]]
-enabled = true
-listen_addr = "127.0.0.1:3306"
-upstream_addr = "127.0.0.1:3307"
-tenant = "tenant_a"
-cache_ttl_secs = 30
-max_cache_bytes = 262144
-cacheable_tables = ["products", "categories", "players", "items", "cfg_*"]
-cdc_tables = ["orders", "players", "inventory"]
-cdc_stream = true
+```bash
+# Main config supports .toml, .yml/.yaml, or .json; attach any number of app profiles:
+qorkv-server --config config/qorkv.example.toml \
+  --mysql-proxy-config config/mysql_profiles/legacy_web_app.yml \
+  --mysql-proxy-config config/mysql_profiles/desktop_erp.json \
+  --mysql-proxy-config config/mysql_profiles/realtime_app.toml
 ```
+
+See ready-to-use profile templates in [`config/mysql_profiles/`](config/mysql_profiles/) (`legacy_web_app.yml`, `desktop_erp.json`, `realtime_app.toml`).
 
 ---
 

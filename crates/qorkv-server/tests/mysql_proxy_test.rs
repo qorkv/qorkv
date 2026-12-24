@@ -236,6 +236,7 @@ async fn mysql5_proxy_handshake_cache_invalidation_cdc_and_tx_passthrough() {
         Arc::clone(&broker),
         Arc::clone(&metrics_reg),
         MysqlListenerConfig {
+            name: Some("test-app-profile".into()),
             enabled: true,
             tenant: "tenant_a".into(),
             listen_addr: proxy_addr.to_string(),
@@ -243,8 +244,13 @@ async fn mysql5_proxy_handshake_cache_invalidation_cdc_and_tx_passthrough() {
             cache_ttl_secs: 60,
             max_cache_bytes: 2 * 1024 * 1024,
             cacheable_tables: vec!["players".into()],
+            exclude_tables: vec!["audit_logs".into()],
+            table_ttls: std::collections::HashMap::new(),
+            exclude_query_patterns: vec!["SQL_NO_CACHE".into()],
             cdc_tables: vec!["players".into()],
             cdc_stream: true,
+            cache_key_prefix: None,
+            cdc_channel_prefix: None,
         },
         proxy_listener,
     )

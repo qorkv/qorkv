@@ -1,0 +1,23 @@
+# Generic TOML Profile: High-Concurrency Real-Time Backend / Game Server (MySQL 5.x–8.x / MariaDB)
+# Usage:
+#   qorkv-server --config config/qorkv.example.toml --mysql-proxy-config config/mysql_profiles/realtime_app.toml
+
+name = "realtime-app-db"
+enabled = true
+tenant = "tenant_a"
+listen_addr = "127.0.0.1:3310"
+upstream_addr = "127.0.0.1:3311"
+cache_ttl_secs = 20
+max_cache_bytes = 262144
+
+cacheable_tables = ["profiles", "items", "guilds", "rankings", "cfg_*"]
+exclude_tables = ["audit_logs", "sessions"]
+exclude_query_patterns = ["SQL_NO_CACHE"]
+
+cdc_tables = ["profiles", "rankings", "items"]
+cdc_stream = true
+
+[table_ttls]
+"cfg_*" = 300
+rankings = 15
+profiles = 30

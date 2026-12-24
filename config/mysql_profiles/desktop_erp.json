@@ -1,0 +1,36 @@
+{
+  "name": "desktop-erp-app",
+  "enabled": true,
+  "tenant": "tenant_a",
+  "listen_addr": "127.0.0.1:3308",
+  "upstream_addr": "127.0.0.1:3309",
+  "cache_ttl_secs": 30,
+  "max_cache_bytes": 1048576,
+  "cacheable_tables": [
+    "customers",
+    "items",
+    "price_lists",
+    "warehouses",
+    "cfg_*"
+  ],
+  "exclude_tables": [
+    "cfg_secrets",
+    "ledger_locks"
+  ],
+  "table_ttls": {
+    "warehouses": 300,
+    "price_lists": 120,
+    "items": 30
+  },
+  "exclude_query_patterns": [
+    "SQL_NO_CACHE"
+  ],
+  "cdc_tables": [
+    "invoices",
+    "stock_moves",
+    "customers"
+  ],
+  "cdc_stream": true,
+  "cache_key_prefix": "erp:mysql",
+  "cdc_channel_prefix": "erp:cdc"
+}

@@ -15,8 +15,12 @@ use tokio::net::TcpListener;
     about = "QorKV Low-RAM Hybrid Zero-Trust In-Memory Server"
 )]
 struct Cli {
+    /// Main server configuration file (.toml, .yml, .yaml, or .json)
     #[arg(short, long, default_value = "config/qorkv.example.toml")]
     config: PathBuf,
+    /// Optional external MySQL Proxy profile files (.json, .yml, .yaml, or .toml); repeatable
+    #[arg(long = "mysql-proxy-config")]
+    mysql_proxy_configs: Vec<PathBuf>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -63,11 +67,27 @@ fn default_enable_wal() -> bool {
     true
 }
 
+fn load_server_config(
+    path: &std::path::Path,
+) -> Result<ServerConfigFile, Box<dyn std::error::Error>> {
+    let raw = std::fs::read_to_string(path)?;
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_default();
+    let cfg = match ext.as_str() {
+        "json" => serde_json::from_str(&raw)?,
+        "yml" | "yaml" => serde_yaml_ng::from_str(&raw)?,
+        _ => toml::from_str(&raw)?,
+    };
+    Ok(cfg)
+}
+
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
-    let raw = std::fs::read_to_string(&cli.config)?;
-    let cfg: ServerConfigFile = toml::from_str(&raw)?;
+    let cfg = load_server_config(&cli.config)?;
 
     let engine = Arc::new(QorkvEngine::new(EngineConfig {
         shards: cfg.shards,
@@ -130,30 +150,35 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mysql_metrics_registry =
         Arc::new(qorkv_server::mysql_proxy::metrics::MysqlProxyMetricsRegistry::default());
 
-    if let Some(mp_cfg) = cfg.mysql_proxy {
-        for lcfg in mp_cfg.listeners {
-            if !lcfg.enabled {
-                continue;
-            }
-            let tcp = TcpListener::bind(&lcfg.listen_addr).await?;
-            println!(
-                "QorKV MySQL Proxy listening: {} -> {} (tenant: {}, ttl: {}s, cache_tables: {:?}, cdc_tables: {:?})",
-                lcfg.listen_addr,
-                lcfg.upstream_addr,
-                lcfg.tenant,
-                lcfg.cache_ttl_secs,
-                lcfg.cacheable_tables,
-                lcfg.cdc_tables
-            );
-            let _ = qorkv_server::mysql_proxy::serve_mysql_proxy_listener(
-                Arc::clone(&engine),
-                Arc::clone(&shared_broker),
-                Arc::clone(&mysql_metrics_registry),
-                lcfg,
-                tcp,
-            )
-            .await;
+    let base_mp_cfg = cfg.mysql_proxy.unwrap_or_default();
+    let mysql_listeners = base_mp_cfg
+        .resolve_all_listeners(cli.config.parent(), &cli.mysql_proxy_configs)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+
+    for lcfg in mysql_listeners {
+        if !lcfg.enabled {
+            continue;
         }
+        let tcp = TcpListener::bind(&lcfg.listen_addr).await?;
+        println!(
+            "QorKV MySQL Proxy [{}] listening: {} -> {} (tenant: {}, ttl: {}s, cache_tables: {:?}, exclude_tables: {:?}, cdc_tables: {:?})",
+            lcfg.display_name(),
+            lcfg.listen_addr,
+            lcfg.upstream_addr,
+            lcfg.tenant,
+            lcfg.cache_ttl_secs,
+            lcfg.cacheable_tables,
+            lcfg.exclude_tables,
+            lcfg.cdc_tables
+        );
+        let _ = qorkv_server::mysql_proxy::serve_mysql_proxy_listener(
+            Arc::clone(&engine),
+            Arc::clone(&shared_broker),
+            Arc::clone(&mysql_metrics_registry),
+            lcfg,
+            tcp,
+        )
+        .await;
     }
 
     #[cfg(unix)]
