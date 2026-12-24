@@ -8,6 +8,10 @@ use std::sync::{Arc, RwLock};
 pub struct MysqlProxyMetrics {
     pub cache_hits: AtomicU64,
     pub cache_misses: AtomicU64,
+    pub stmt_cache_hits: AtomicU64,
+    pub stmt_cache_misses: AtomicU64,
+    pub replica_reads: AtomicU64,
+    pub replica_fallbacks: AtomicU64,
     pub passthrough_queries: AtomicU64,
     pub invalidations: AtomicU64,
     pub cdc_published: AtomicU64,
@@ -18,6 +22,10 @@ pub struct MysqlProxyMetrics {
 pub struct MysqlProxyMetricsSnapshot {
     pub cache_hits: u64,
     pub cache_misses: u64,
+    pub stmt_cache_hits: u64,
+    pub stmt_cache_misses: u64,
+    pub replica_reads: u64,
+    pub replica_fallbacks: u64,
     pub passthrough_queries: u64,
     pub invalidations: u64,
     pub cdc_published: u64,
@@ -29,6 +37,10 @@ impl MysqlProxyMetrics {
         MysqlProxyMetricsSnapshot {
             cache_hits: self.cache_hits.load(Ordering::Relaxed),
             cache_misses: self.cache_misses.load(Ordering::Relaxed),
+            stmt_cache_hits: self.stmt_cache_hits.load(Ordering::Relaxed),
+            stmt_cache_misses: self.stmt_cache_misses.load(Ordering::Relaxed),
+            replica_reads: self.replica_reads.load(Ordering::Relaxed),
+            replica_fallbacks: self.replica_fallbacks.load(Ordering::Relaxed),
             passthrough_queries: self.passthrough_queries.load(Ordering::Relaxed),
             invalidations: self.invalidations.load(Ordering::Relaxed),
             cdc_published: self.cdc_published.load(Ordering::Relaxed),
@@ -65,6 +77,18 @@ impl MysqlProxyMetricsRegistry {
              # HELP qorkv_mysql_proxy_cache_misses_total MySQL Proxy Read-Through Cache MISSes\n\
              # TYPE qorkv_mysql_proxy_cache_misses_total counter\n\
              qorkv_mysql_proxy_cache_misses_total{{tenant=\"{tenant}\"}} {}\n\
+             # HELP qorkv_mysql_proxy_stmt_cache_hits_total MySQL Proxy Prepared Statement Cache HITs\n\
+             # TYPE qorkv_mysql_proxy_stmt_cache_hits_total counter\n\
+             qorkv_mysql_proxy_stmt_cache_hits_total{{tenant=\"{tenant}\"}} {}\n\
+             # HELP qorkv_mysql_proxy_stmt_cache_misses_total MySQL Proxy Prepared Statement Cache MISSes\n\
+             # TYPE qorkv_mysql_proxy_stmt_cache_misses_total counter\n\
+             qorkv_mysql_proxy_stmt_cache_misses_total{{tenant=\"{tenant}\"}} {}\n\
+             # HELP qorkv_mysql_proxy_replica_reads_total MySQL Proxy Read/Write Split reads served by Read-Replicas\n\
+             # TYPE qorkv_mysql_proxy_replica_reads_total counter\n\
+             qorkv_mysql_proxy_replica_reads_total{{tenant=\"{tenant}\"}} {}\n\
+             # HELP qorkv_mysql_proxy_replica_fallbacks_total MySQL Proxy Read-Replica failbacks to Primary\n\
+             # TYPE qorkv_mysql_proxy_replica_fallbacks_total counter\n\
+             qorkv_mysql_proxy_replica_fallbacks_total{{tenant=\"{tenant}\"}} {}\n\
              # HELP qorkv_mysql_proxy_passthrough_queries_total MySQL Proxy fail-open passthrough queries\n\
              # TYPE qorkv_mysql_proxy_passthrough_queries_total counter\n\
              qorkv_mysql_proxy_passthrough_queries_total{{tenant=\"{tenant}\"}} {}\n\
@@ -79,6 +103,10 @@ impl MysqlProxyMetricsRegistry {
              qorkv_mysql_proxy_upstream_errors_total{{tenant=\"{tenant}\"}} {}\n",
             s.cache_hits,
             s.cache_misses,
+            s.stmt_cache_hits,
+            s.stmt_cache_misses,
+            s.replica_reads,
+            s.replica_fallbacks,
             s.passthrough_queries,
             s.invalidations,
             s.cdc_published,

@@ -10,7 +10,13 @@ pub const CLIENT_SSL: u32 = 0x0000_0800;
 pub const CLIENT_DEPRECATE_EOF: u32 = 0x0100_0000;
 
 pub const COM_QUIT: u8 = 0x01;
+pub const COM_INIT_DB: u8 = 0x02;
 pub const COM_QUERY: u8 = 0x03;
+pub const COM_STMT_PREPARE: u8 = 0x16;
+pub const COM_STMT_EXECUTE: u8 = 0x17;
+pub const COM_STMT_SEND_LONG_DATA: u8 = 0x18;
+pub const COM_STMT_CLOSE: u8 = 0x19;
+pub const COM_STMT_RESET: u8 = 0x1A;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MysqlPacket {
@@ -39,6 +45,22 @@ impl MysqlPacket {
         read_lenenc_int(&self.payload, 1)
             .map(|(v, _)| v)
             .unwrap_or(0)
+    }
+
+    /// Parses a `COM_STMT_PREPARE_OK` packet (`0x00`, 4-byte `stmt_id`, 2-byte `num_columns`, 2-byte `num_params`).
+    pub fn parse_stmt_prepare_ok(&self) -> Option<(u32, u16, u16)> {
+        if self.payload.first() != Some(&0x00) || self.payload.len() < 12 {
+            return None;
+        }
+        let stmt_id = u32::from_le_bytes([
+            self.payload[1],
+            self.payload[2],
+            self.payload[3],
+            self.payload[4],
+        ]);
+        let num_columns = u16::from_le_bytes([self.payload[5], self.payload[6]]);
+        let num_params = u16::from_le_bytes([self.payload[7], self.payload[8]]);
+        Some((stmt_id, num_columns, num_params))
     }
 }
 

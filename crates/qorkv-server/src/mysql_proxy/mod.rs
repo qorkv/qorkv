@@ -9,6 +9,7 @@
 pub mod config;
 pub mod metrics;
 pub mod packet;
+pub mod replica;
 pub mod sql_classifier;
 
 use crate::pubsub::PubSubBroker;
@@ -16,18 +17,28 @@ use config::MysqlListenerConfig;
 use metrics::{MysqlProxyMetrics, MysqlProxyMetricsRegistry};
 use packet::{
     column_def_is_blob, decode_cached_packets, encode_cached_packets, read_lenenc_int, read_packet,
-    write_packet, MysqlPacket, CLIENT_DEPRECATE_EOF, CLIENT_SSL, COM_QUERY, COM_QUIT,
+    write_packet, MysqlPacket, CLIENT_DEPRECATE_EOF, CLIENT_SSL, COM_INIT_DB, COM_QUERY, COM_QUIT,
+    COM_STMT_CLOSE, COM_STMT_EXECUTE, COM_STMT_PREPARE, COM_STMT_RESET, COM_STMT_SEND_LONG_DATA,
 };
 use qorkv_core::engine::QorkvEngine;
 use qorkv_core::security::TenantId;
+use replica::{connect_and_authenticate_replica, parse_client_handshake_user_db, sync_replica_db};
 use sha2::{Digest, Sha256};
 use sql_classifier::{classify_sql, SqlKind};
+use std::collections::HashMap;
 use std::io;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::io::AsyncWriteExt;
 use tokio::net::{TcpListener, TcpStream};
+
+#[derive(Debug, Clone)]
+struct PreparedStmtInfo {
+    sql: String,
+    kind: SqlKind,
+    has_long_data: bool,
+}
 
 pub async fn serve_mysql_proxy_listener(
     engine: Arc<QorkvEngine>,
@@ -52,6 +63,7 @@ pub async fn serve_mysql_proxy_listener(
     };
 
     let m_bg = Arc::clone(&m);
+    let replica_rr = Arc::new(AtomicUsize::new(0));
     tokio::spawn(async move {
         loop {
             let (client, _) = match listener.accept().await {
@@ -66,8 +78,9 @@ pub async fn serve_mysql_proxy_listener(
             let brk = Arc::clone(&broker);
             let met = Arc::clone(&m_bg);
             let c = Arc::clone(&cfg);
+            let rr = Arc::clone(&replica_rr);
             tokio::spawn(async move {
-                let _ = handle_mysql_connection(client, eng, brk, met, c, tenant_id).await;
+                let _ = handle_mysql_connection(client, eng, brk, met, c, tenant_id, rr).await;
             });
         }
     });
@@ -82,6 +95,7 @@ async fn handle_mysql_connection(
     metrics: Arc<MysqlProxyMetrics>,
     cfg: Arc<MysqlListenerConfig>,
     tenant_id: TenantId,
+    replica_rr: Arc<AtomicUsize>,
 ) -> io::Result<()> {
     let mut upstream = match TcpStream::connect(&cfg.upstream_addr).await {
         Ok(s) => {
@@ -118,6 +132,7 @@ async fn handle_mysql_connection(
         0
     };
     let deprecate_eof = (client_flags & CLIENT_DEPRECATE_EOF) != 0;
+    let (client_user, mut current_db) = parse_client_handshake_user_db(&auth_resp.payload);
     write_packet(&mut upstream, &auth_resp).await?;
     upstream.flush().await?;
 
@@ -149,8 +164,11 @@ async fn handle_mysql_connection(
         upstream.flush().await?;
     }
 
-    // ---- Phase 2: Command Loop (Read-Through Cache, Write-Through Invalidation & CDC) ----
+    // ---- Phase 2: Command Loop (Read-Through Cache, Read/Write Split, Prepared Statements & CDC) ----
     let mut in_transaction = false;
+    let mut prepared_stmts: HashMap<u32, PreparedStmtInfo> = HashMap::new();
+    let mut replica_conn: Option<TcpStream> = None;
+    let mut replica_db_synced = true;
 
     loop {
         let Some(cmd_pkt) = read_packet(&mut client).await? else {
@@ -165,10 +183,239 @@ async fn handle_mysql_connection(
         if cmd_byte == COM_QUIT {
             let _ = write_packet(&mut upstream, &cmd_pkt).await;
             let _ = upstream.flush().await;
+            if let Some(mut rep) = replica_conn.take() {
+                let _ = write_packet(&mut rep, &cmd_pkt).await;
+                let _ = rep.flush().await;
+            }
             return Ok(());
         }
 
-        // Only COM_QUERY (0x03) is inspected; COM_STMT_*, COM_INIT_DB, COM_PING, etc. pass through.
+        // Track USE <db> (`COM_INIT_DB`) so Read-Replicas stay schema-synchronized with Primary
+        if cmd_byte == COM_INIT_DB {
+            metrics.passthrough_queries.fetch_add(1, Ordering::Relaxed);
+            let db_name = String::from_utf8_lossy(&cmd_pkt.payload[1..]).to_string();
+            write_packet(&mut upstream, &cmd_pkt).await?;
+            upstream.flush().await?;
+            let outcome = forward_query_response(
+                &mut upstream,
+                &mut client,
+                deprecate_eof,
+                false,
+                cfg.max_cache_bytes,
+            )
+            .await?;
+            if outcome.was_ok {
+                current_db = Some(db_name);
+                replica_db_synced = false;
+            }
+            continue;
+        }
+
+        // Modern Binary Prepared Statements (`COM_STMT_PREPARE` / `EXECUTE` / `SEND_LONG_DATA` / `CLOSE` / `RESET`)
+        if cmd_byte == COM_STMT_PREPARE {
+            let sql = String::from_utf8_lossy(&cmd_pkt.payload[1..]).to_string();
+            let kind = classify_sql(&sql);
+            write_packet(&mut upstream, &cmd_pkt).await?;
+            upstream.flush().await?;
+            if let Some(stmt_id) =
+                forward_stmt_prepare_response(&mut upstream, &mut client, deprecate_eof).await?
+            {
+                prepared_stmts.insert(
+                    stmt_id,
+                    PreparedStmtInfo {
+                        sql,
+                        kind,
+                        has_long_data: false,
+                    },
+                );
+            }
+            continue;
+        }
+
+        if cmd_byte == COM_STMT_SEND_LONG_DATA {
+            if cmd_pkt.payload.len() >= 5 {
+                let stmt_id = u32::from_le_bytes([
+                    cmd_pkt.payload[1],
+                    cmd_pkt.payload[2],
+                    cmd_pkt.payload[3],
+                    cmd_pkt.payload[4],
+                ]);
+                if let Some(info) = prepared_stmts.get_mut(&stmt_id) {
+                    info.has_long_data = true;
+                }
+            }
+            write_packet(&mut upstream, &cmd_pkt).await?;
+            upstream.flush().await?;
+            continue;
+        }
+
+        if cmd_byte == COM_STMT_CLOSE {
+            if cmd_pkt.payload.len() >= 5 {
+                let stmt_id = u32::from_le_bytes([
+                    cmd_pkt.payload[1],
+                    cmd_pkt.payload[2],
+                    cmd_pkt.payload[3],
+                    cmd_pkt.payload[4],
+                ]);
+                prepared_stmts.remove(&stmt_id);
+            }
+            write_packet(&mut upstream, &cmd_pkt).await?;
+            upstream.flush().await?;
+            continue;
+        }
+
+        if cmd_byte == COM_STMT_RESET {
+            if cmd_pkt.payload.len() >= 5 {
+                let stmt_id = u32::from_le_bytes([
+                    cmd_pkt.payload[1],
+                    cmd_pkt.payload[2],
+                    cmd_pkt.payload[3],
+                    cmd_pkt.payload[4],
+                ]);
+                if let Some(info) = prepared_stmts.get_mut(&stmt_id) {
+                    info.has_long_data = false;
+                }
+            }
+            metrics.passthrough_queries.fetch_add(1, Ordering::Relaxed);
+            write_packet(&mut upstream, &cmd_pkt).await?;
+            upstream.flush().await?;
+            let _ = forward_query_response(
+                &mut upstream,
+                &mut client,
+                deprecate_eof,
+                false,
+                cfg.max_cache_bytes,
+            )
+            .await?;
+            continue;
+        }
+
+        if cmd_byte == COM_STMT_EXECUTE {
+            let stmt_info = if cmd_pkt.payload.len() >= 5 {
+                let stmt_id = u32::from_le_bytes([
+                    cmd_pkt.payload[1],
+                    cmd_pkt.payload[2],
+                    cmd_pkt.payload[3],
+                    cmd_pkt.payload[4],
+                ]);
+                prepared_stmts.get(&stmt_id).cloned()
+            } else {
+                None
+            };
+
+            if let Some(info) = stmt_info {
+                match info.kind {
+                    SqlKind::CacheableSelect {
+                        normalized_sql,
+                        tables,
+                    } if cfg.cache_prepared_statements
+                        && !in_transaction
+                        && !info.has_long_data
+                        && !cfg.is_query_excluded(&info.sql)
+                        && tables.iter().all(|t| cfg.is_table_cacheable(t)) =>
+                    {
+                        let cache_ns = cfg.cache_namespace();
+                        let param_bytes = if cmd_pkt.payload.len() > 5 {
+                            &cmd_pkt.payload[5..]
+                        } else {
+                            &[]
+                        };
+                        let cache_key = stmt_cache_key(&cache_ns, &normalized_sql, param_bytes);
+
+                        if let Ok(Some(cached_bytes)) = engine.get(tenant_id, &cache_key) {
+                            if let Some(pkts) = decode_cached_packets(&cached_bytes) {
+                                for pkt in &pkts {
+                                    write_packet(&mut client, pkt).await?;
+                                }
+                                client.flush().await?;
+                                metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
+                                metrics.stmt_cache_hits.fetch_add(1, Ordering::Relaxed);
+                                continue;
+                            }
+                        }
+
+                        metrics.cache_misses.fetch_add(1, Ordering::Relaxed);
+                        metrics.stmt_cache_misses.fetch_add(1, Ordering::Relaxed);
+                        write_packet(&mut upstream, &cmd_pkt).await?;
+                        upstream.flush().await?;
+
+                        let outcome = forward_query_response(
+                            &mut upstream,
+                            &mut client,
+                            deprecate_eof,
+                            true,
+                            cfg.max_cache_bytes,
+                        )
+                        .await?;
+
+                        if let Some(captured) = outcome.captured_packets {
+                            let encoded = encode_cached_packets(&captured);
+                            let ttl_secs = cfg.effective_ttl_secs(&tables);
+                            let ttl_ms = Some(ttl_secs.saturating_mul(1000));
+                            if engine
+                                .set(tenant_id, &cache_key, &encoded, ttl_ms, false)
+                                .is_ok()
+                            {
+                                for tbl in &tables {
+                                    let idx_key = table_index_key(&cache_ns, tbl);
+                                    let _ = engine.sadd(
+                                        tenant_id,
+                                        &idx_key,
+                                        std::slice::from_ref(&cache_key),
+                                    );
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    SqlKind::Mutation { op, table } => {
+                        write_packet(&mut upstream, &cmd_pkt).await?;
+                        upstream.flush().await?;
+                        let outcome = forward_query_response(
+                            &mut upstream,
+                            &mut client,
+                            deprecate_eof,
+                            false,
+                            cfg.max_cache_bytes,
+                        )
+                        .await?;
+                        if outcome.was_ok {
+                            let cache_ns = cfg.cache_namespace();
+                            invalidate_table(&engine, tenant_id, &cache_ns, &table, &metrics);
+                            if cfg.is_table_cdc_enabled(&table) {
+                                publish_cdc_event(
+                                    &engine,
+                                    &broker,
+                                    tenant_id,
+                                    &cfg,
+                                    &table,
+                                    op,
+                                    outcome.affected_rows,
+                                    &metrics,
+                                );
+                            }
+                        }
+                        continue;
+                    }
+                    _ => {}
+                }
+            }
+
+            metrics.passthrough_queries.fetch_add(1, Ordering::Relaxed);
+            write_packet(&mut upstream, &cmd_pkt).await?;
+            upstream.flush().await?;
+            let _ = forward_query_response(
+                &mut upstream,
+                &mut client,
+                deprecate_eof,
+                false,
+                cfg.max_cache_bytes,
+            )
+            .await?;
+            continue;
+        }
+
+        // All other non-COM_QUERY commands (COM_PING, COM_STATISTICS, etc.) pass through safely.
         if cmd_byte != COM_QUERY {
             metrics.passthrough_queries.fetch_add(1, Ordering::Relaxed);
             write_packet(&mut upstream, &cmd_pkt).await?;
@@ -231,17 +478,21 @@ async fn handle_mysql_connection(
                     }
                 }
 
-                // 2. Cache MISS -> query upstream MySQL, stream to client, populate QorKV cache
+                // 2. Cache MISS -> Read/Write Split to healthy Read-Replica (with automatic Primary failback)
                 metrics.cache_misses.fetch_add(1, Ordering::Relaxed);
-                write_packet(&mut upstream, &cmd_pkt).await?;
-                upstream.flush().await?;
-
-                let outcome = forward_query_response(
+                let outcome = execute_read_with_replica_fallback(
                     &mut upstream,
+                    &mut replica_conn,
+                    &mut replica_db_synced,
                     &mut client,
+                    &cmd_pkt,
+                    &cfg,
+                    &replica_rr,
+                    client_user.as_deref(),
+                    current_db.as_deref(),
                     deprecate_eof,
                     true,
-                    cfg.max_cache_bytes,
+                    &metrics,
                 )
                 .await?;
 
@@ -292,6 +543,25 @@ async fn handle_mysql_connection(
                         );
                     }
                 }
+            }
+            SqlKind::CacheableSelect { .. } if !in_transaction && !cfg.read_replicas.is_empty() => {
+                // Non-whitelisted pure SELECT outside transaction: still benefits from Read/Write Split
+                metrics.passthrough_queries.fetch_add(1, Ordering::Relaxed);
+                let _ = execute_read_with_replica_fallback(
+                    &mut upstream,
+                    &mut replica_conn,
+                    &mut replica_db_synced,
+                    &mut client,
+                    &cmd_pkt,
+                    &cfg,
+                    &replica_rr,
+                    client_user.as_deref(),
+                    current_db.as_deref(),
+                    deprecate_eof,
+                    false,
+                    &metrics,
+                )
+                .await?;
             }
             _ => {
                 metrics.passthrough_queries.fetch_add(1, Ordering::Relaxed);
@@ -522,6 +792,167 @@ async fn forward_generic_response(
     Ok(())
 }
 
+/// Forwards a `COM_STMT_PREPARE` response (`COM_STMT_PREPARE_OK` + param defs + column defs)
+/// and returns the allocated `stmt_id` on success.
+async fn forward_stmt_prepare_response(
+    upstream: &mut TcpStream,
+    client: &mut TcpStream,
+    deprecate_eof: bool,
+) -> io::Result<Option<u32>> {
+    let Some(first) = read_packet(upstream).await? else {
+        return Err(io::Error::new(
+            io::ErrorKind::UnexpectedEof,
+            "upstream closed during COM_STMT_PREPARE",
+        ));
+    };
+    write_packet(client, &first).await?;
+
+    if first.is_err() {
+        client.flush().await?;
+        return Ok(None);
+    }
+
+    let Some((stmt_id, num_cols, num_params)) = first.parse_stmt_prepare_ok() else {
+        client.flush().await?;
+        return Ok(None);
+    };
+
+    if num_params > 0 {
+        for _ in 0..num_params {
+            if let Some(p) = read_packet(upstream).await? {
+                write_packet(client, &p).await?;
+            }
+        }
+        if !deprecate_eof {
+            if let Some(eof) = read_packet(upstream).await? {
+                write_packet(client, &eof).await?;
+            }
+        }
+    }
+
+    if num_cols > 0 {
+        for _ in 0..num_cols {
+            if let Some(p) = read_packet(upstream).await? {
+                write_packet(client, &p).await?;
+            }
+        }
+        if !deprecate_eof {
+            if let Some(eof) = read_packet(upstream).await? {
+                write_packet(client, &eof).await?;
+            }
+        }
+    }
+
+    client.flush().await?;
+    Ok(Some(stmt_id))
+}
+
+/// Executes a read-only `COM_QUERY` against a healthy Read-Replica (round-robin) when
+/// `cfg.read_replicas` is non-empty, automatically failing back to Primary (`upstream`)
+/// on any connection, auth, or pre-response I/O error.
+#[allow(clippy::too_many_arguments)]
+async fn execute_read_with_replica_fallback(
+    primary: &mut TcpStream,
+    replica_conn: &mut Option<TcpStream>,
+    replica_db_synced: &mut bool,
+    client: &mut TcpStream,
+    cmd_pkt: &MysqlPacket,
+    cfg: &MysqlListenerConfig,
+    replica_rr: &AtomicUsize,
+    client_user: Option<&str>,
+    current_db: Option<&str>,
+    deprecate_eof: bool,
+    allow_capture: bool,
+    metrics: &MysqlProxyMetrics,
+) -> io::Result<QueryResponseOutcome> {
+    if !cfg.read_replicas.is_empty() {
+        // Lazily establish a replica connection on first read (trying each configured replica once)
+        if replica_conn.is_none() {
+            let user = cfg
+                .replica_user
+                .as_deref()
+                .or(client_user)
+                .unwrap_or("root");
+            let password = cfg.replica_password.as_deref().unwrap_or("");
+            let n = cfg.read_replicas.len();
+            let start = replica_rr.fetch_add(1, Ordering::Relaxed) % n;
+            for offset in 0..n {
+                let addr = &cfg.read_replicas[(start + offset) % n];
+                match connect_and_authenticate_replica(
+                    addr,
+                    user,
+                    password,
+                    current_db,
+                    deprecate_eof,
+                )
+                .await
+                {
+                    Ok(stream) => {
+                        *replica_conn = Some(stream);
+                        *replica_db_synced = true;
+                        break;
+                    }
+                    Err(_) => {
+                        metrics.replica_fallbacks.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            }
+        }
+
+        if let Some(rep) = replica_conn.as_mut() {
+            let mut ready = true;
+            if !*replica_db_synced {
+                if let Some(db) = current_db {
+                    if sync_replica_db(rep, db).await.is_ok() {
+                        *replica_db_synced = true;
+                    } else {
+                        ready = false;
+                    }
+                } else {
+                    *replica_db_synced = true;
+                }
+            }
+
+            if ready && write_packet(rep, cmd_pkt).await.is_ok() && rep.flush().await.is_ok() {
+                match forward_query_response(
+                    rep,
+                    client,
+                    deprecate_eof,
+                    allow_capture,
+                    cfg.max_cache_bytes,
+                )
+                .await
+                {
+                    Ok(outcome) => {
+                        metrics.replica_reads.fetch_add(1, Ordering::Relaxed);
+                        return Ok(outcome);
+                    }
+                    Err(_) => {
+                        // Drop broken replica; fall back to Primary if nothing broke client
+                        *replica_conn = None;
+                        metrics.replica_fallbacks.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            } else {
+                *replica_conn = None;
+                metrics.replica_fallbacks.fetch_add(1, Ordering::Relaxed);
+            }
+        }
+    }
+
+    // Primary execution (default when no replicas configured, or automatic failback)
+    write_packet(primary, cmd_pkt).await?;
+    primary.flush().await?;
+    forward_query_response(
+        primary,
+        client,
+        deprecate_eof,
+        allow_capture,
+        cfg.max_cache_bytes,
+    )
+    .await
+}
+
 fn query_cache_key(cache_ns: &str, normalized_sql: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(normalized_sql.as_bytes());
@@ -532,6 +963,20 @@ fn query_cache_key(cache_ns: &str, normalized_sql: &str) -> String {
         let _ = write!(&mut hex, "{b:02x}");
     }
     format!("{cache_ns}:q:{hex}")
+}
+
+fn stmt_cache_key(cache_ns: &str, normalized_sql: &str, param_bytes: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(normalized_sql.as_bytes());
+    hasher.update([0x00]);
+    hasher.update(param_bytes);
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    format!("{cache_ns}:stmt:{hex}")
 }
 
 fn table_index_key(cache_ns: &str, table: &str) -> String {

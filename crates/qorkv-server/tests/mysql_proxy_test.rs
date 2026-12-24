@@ -5,7 +5,8 @@ use qorkv_core::security::{TenantConfig, TenantId};
 use qorkv_server::mysql_proxy::config::MysqlListenerConfig;
 use qorkv_server::mysql_proxy::metrics::MysqlProxyMetricsRegistry;
 use qorkv_server::mysql_proxy::packet::{
-    read_packet, write_packet, MysqlPacket, COM_QUERY, COM_QUIT,
+    read_packet, write_packet, MysqlPacket, COM_QUERY, COM_QUIT, COM_STMT_CLOSE, COM_STMT_EXECUTE,
+    COM_STMT_PREPARE,
 };
 use qorkv_server::mysql_proxy::serve_mysql_proxy_listener;
 use qorkv_server::pubsub::PubSubBroker;
@@ -96,6 +97,9 @@ async fn spawn_mock_mysql5() -> (String, Arc<AtomicU64>) {
                 let _ = sock.flush().await;
 
                 // 3. Command loop
+                let mut next_stmt_id: u32 = 1;
+                let mut stmt_is_select: std::collections::HashMap<u32, bool> =
+                    std::collections::HashMap::new();
                 loop {
                     let Ok(Some(cmd)) = read_packet(&mut sock).await else {
                         break;
@@ -105,6 +109,85 @@ async fn spawn_mock_mysql5() -> (String, Arc<AtomicU64>) {
                     };
                     if cbyte == COM_QUIT {
                         break;
+                    }
+                    if cbyte == COM_STMT_PREPARE {
+                        let sql = String::from_utf8_lossy(&cmd.payload[1..]).to_uppercase();
+                        let sid = next_stmt_id;
+                        next_stmt_id += 1;
+                        let is_sel = sql.trim_start().starts_with("SELECT");
+                        stmt_is_select.insert(sid, is_sel);
+                        // COM_STMT_PREPARE_OK: 0x00, stmt_id(4), num_cols(2), num_params(2), filler(1), warnings(2)
+                        let mut ok = vec![0x00];
+                        ok.extend_from_slice(&sid.to_le_bytes());
+                        ok.extend_from_slice(&(if is_sel { 2u16 } else { 0u16 }).to_le_bytes());
+                        ok.extend_from_slice(&1u16.to_le_bytes()); // 1 param
+                        ok.push(0x00);
+                        ok.extend_from_slice(&0u16.to_le_bytes());
+                        let _ = write_packet(
+                            &mut sock,
+                            &MysqlPacket {
+                                seq_id: 1,
+                                payload: ok,
+                            },
+                        )
+                        .await;
+                        // 1 param def + EOF
+                        let _ = write_packet(&mut sock, &build_col_def(2, "?", 0xFD)).await;
+                        let _ = write_packet(&mut sock, &build_eof_packet(3)).await;
+                        if is_sel {
+                            let _ = write_packet(&mut sock, &build_col_def(4, "id", 0xFD)).await;
+                            let _ = write_packet(&mut sock, &build_col_def(5, "name", 0xFD)).await;
+                            let _ = write_packet(&mut sock, &build_eof_packet(6)).await;
+                        }
+                        let _ = sock.flush().await;
+                        continue;
+                    }
+                    if cbyte == COM_STMT_CLOSE {
+                        if cmd.payload.len() >= 5 {
+                            let sid = u32::from_le_bytes([
+                                cmd.payload[1],
+                                cmd.payload[2],
+                                cmd.payload[3],
+                                cmd.payload[4],
+                            ]);
+                            stmt_is_select.remove(&sid);
+                        }
+                        continue;
+                    }
+                    if cbyte == COM_STMT_EXECUTE {
+                        qc_conn.fetch_add(1, Ordering::SeqCst);
+                        let sid = if cmd.payload.len() >= 5 {
+                            u32::from_le_bytes([
+                                cmd.payload[1],
+                                cmd.payload[2],
+                                cmd.payload[3],
+                                cmd.payload[4],
+                            ])
+                        } else {
+                            0
+                        };
+                        if stmt_is_select.get(&sid).copied().unwrap_or(false) {
+                            let _ = write_packet(
+                                &mut sock,
+                                &MysqlPacket {
+                                    seq_id: 1,
+                                    payload: vec![2],
+                                },
+                            )
+                            .await;
+                            let _ = write_packet(&mut sock, &build_col_def(2, "id", 0xFD)).await;
+                            let _ = write_packet(&mut sock, &build_col_def(3, "name", 0xFD)).await;
+                            let _ = write_packet(&mut sock, &build_eof_packet(4)).await;
+                            let _ =
+                                write_packet(&mut sock, &build_text_row(5, &["42", "WidgetPro"]))
+                                    .await;
+                            let _ = write_packet(&mut sock, &build_eof_packet(6)).await;
+                            let _ = sock.flush().await;
+                        } else {
+                            let _ = write_packet(&mut sock, &build_ok_packet(1, 1)).await;
+                            let _ = sock.flush().await;
+                        }
+                        continue;
                     }
                     if cbyte == COM_QUERY {
                         qc_conn.fetch_add(1, Ordering::SeqCst);
@@ -251,6 +334,10 @@ async fn mysql5_proxy_handshake_cache_invalidation_cdc_and_tx_passthrough() {
             cdc_stream: true,
             cache_key_prefix: None,
             cdc_channel_prefix: None,
+            read_replicas: vec![],
+            replica_user: None,
+            replica_password: None,
+            cache_prepared_statements: true,
         },
         proxy_listener,
     )
@@ -353,4 +440,236 @@ async fn mysql5_proxy_handshake_cache_invalidation_cdc_and_tx_passthrough() {
     assert!(prom.contains("qorkv_mysql_proxy_cache_hits_total{tenant=\"tenant_a\"} 1"));
     assert!(prom.contains("qorkv_mysql_proxy_invalidations_total{tenant=\"tenant_a\"} 1"));
     assert!(prom.contains("qorkv_mysql_proxy_cdc_published_total{tenant=\"tenant_a\"} 1"));
+}
+
+#[tokio::test]
+async fn mysql_proxy_v24_read_write_split_and_prepared_statement_cache() {
+    let (primary_addr, primary_queries) = spawn_mock_mysql5().await;
+    let (replica_addr, replica_queries) = spawn_mock_mysql5().await;
+
+    let tmp_dir = TempDirGuard::new("qorkv_mysql_proxy_v24_test");
+    let engine = Arc::new(
+        QorkvEngine::new(EngineConfig {
+            shards: 8,
+            disk_dir: tmp_dir.path().to_path_buf(),
+            enable_wal: false,
+            tenants: vec![TenantConfig {
+                id: 1,
+                name: "tenant_a".into(),
+                token: "admin-secret-token".into(),
+                ram_limit_bytes: 16 * 1024 * 1024,
+                disk_limit_bytes: 32 * 1024 * 1024,
+                max_qps: 100_000,
+                encrypt_at_rest: false,
+                encryption_key_hex: None,
+                users: vec![],
+            }],
+        })
+        .unwrap(),
+    );
+
+    let broker = Arc::new(PubSubBroker::new());
+    let mut cdc_rx = broker.subscribe(TenantId(1), "tenant_a:cdc:products");
+
+    let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = proxy_listener.local_addr().unwrap();
+    let metrics_reg = Arc::new(MysqlProxyMetricsRegistry::default());
+
+    let metrics = serve_mysql_proxy_listener(
+        Arc::clone(&engine),
+        Arc::clone(&broker),
+        Arc::clone(&metrics_reg),
+        MysqlListenerConfig {
+            name: Some("modern-web-rw-split".into()),
+            enabled: true,
+            tenant: "tenant_a".into(),
+            listen_addr: proxy_addr.to_string(),
+            upstream_addr: primary_addr,
+            cache_ttl_secs: 60,
+            max_cache_bytes: 2 * 1024 * 1024,
+            cacheable_tables: vec!["products".into()],
+            exclude_tables: vec![],
+            table_ttls: std::collections::HashMap::new(),
+            exclude_query_patterns: vec![],
+            cdc_tables: vec!["products".into()],
+            cdc_stream: true,
+            cache_key_prefix: None,
+            cdc_channel_prefix: None,
+            read_replicas: vec![replica_addr],
+            replica_user: Some("ro_user".into()),
+            replica_password: Some("ro_pass".into()),
+            cache_prepared_statements: true,
+        },
+        proxy_listener,
+    )
+    .await;
+
+    // Connect & complete HandshakeV10
+    let mut client = TcpStream::connect(proxy_addr).await.unwrap();
+    let greeting = read_packet(&mut client).await.unwrap().unwrap();
+    assert_eq!(greeting.payload[0], 0x0A);
+    let mut auth = vec![0x0D, 0xA2, 0x00, 0x00];
+    auth.extend_from_slice(&[0u8; 28]);
+    auth.extend_from_slice(b"app_user\0\0");
+    write_packet(
+        &mut client,
+        &MysqlPacket {
+            seq_id: 1,
+            payload: auth,
+        },
+    )
+    .await
+    .unwrap();
+    client.flush().await.unwrap();
+    let auth_ok = read_packet(&mut client).await.unwrap().unwrap();
+    assert!(auth_ok.is_ok());
+
+    // 1. Read/Write Split: first COM_QUERY SELECT misses cache -> served by Read-Replica (NOT Primary!)
+    let r1 = send_com_query(&mut client, "SELECT id, name FROM products WHERE id = 42").await;
+    assert_eq!(r1.len(), 6);
+    assert_eq!(replica_queries.load(Ordering::SeqCst), 1);
+    assert_eq!(primary_queries.load(Ordering::SeqCst), 0);
+    assert_eq!(metrics.snapshot().replica_reads, 1);
+
+    // 2. Second identical SELECT hits QorKV Hot RAM -> neither Primary nor Replica is touched
+    let r2 = send_com_query(&mut client, "SELECT id, name FROM products WHERE id = 42").await;
+    assert_eq!(r1, r2);
+    assert_eq!(replica_queries.load(Ordering::SeqCst), 1);
+    assert_eq!(primary_queries.load(Ordering::SeqCst), 0);
+    assert_eq!(metrics.snapshot().cache_hits, 1);
+
+    // 3. Modern Binary Prepared Statement: COM_STMT_PREPARE SELECT
+    let mut prep_sel = vec![COM_STMT_PREPARE];
+    prep_sel.extend_from_slice(b"SELECT id, name FROM products WHERE id = ?");
+    write_packet(
+        &mut client,
+        &MysqlPacket {
+            seq_id: 0,
+            payload: prep_sel,
+        },
+    )
+    .await
+    .unwrap();
+    client.flush().await.unwrap();
+    let prep_ok = read_packet(&mut client).await.unwrap().unwrap();
+    let (sel_stmt_id, num_cols, num_params) = prep_ok.parse_stmt_prepare_ok().unwrap();
+    assert_eq!(num_cols, 2);
+    assert_eq!(num_params, 1);
+    // Drain 1 param def + EOF + 2 col defs + EOF (5 packets)
+    for _ in 0..5 {
+        let _ = read_packet(&mut client).await.unwrap().unwrap();
+    }
+
+    // 4. First COM_STMT_EXECUTE -> MISS on Primary (populates QorKV cache)
+    let mut exec_sel = vec![COM_STMT_EXECUTE];
+    exec_sel.extend_from_slice(&sel_stmt_id.to_le_bytes());
+    exec_sel.extend_from_slice(&[
+        0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x01, 0x03, 0x00, 42, 0, 0, 0,
+    ]);
+    write_packet(
+        &mut client,
+        &MysqlPacket {
+            seq_id: 0,
+            payload: exec_sel.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    client.flush().await.unwrap();
+    let mut stmt_r1 = Vec::new();
+    for _ in 0..6 {
+        stmt_r1.push(read_packet(&mut client).await.unwrap().unwrap());
+    }
+    assert_eq!(primary_queries.load(Ordering::SeqCst), 1);
+    assert_eq!(metrics.snapshot().stmt_cache_misses, 1);
+
+    // 5. Second identical COM_STMT_EXECUTE -> HIT from QorKV Hot RAM!
+    write_packet(
+        &mut client,
+        &MysqlPacket {
+            seq_id: 0,
+            payload: exec_sel.clone(),
+        },
+    )
+    .await
+    .unwrap();
+    client.flush().await.unwrap();
+    let mut stmt_r2 = Vec::new();
+    for _ in 0..6 {
+        stmt_r2.push(read_packet(&mut client).await.unwrap().unwrap());
+    }
+    assert_eq!(stmt_r1, stmt_r2);
+    assert_eq!(primary_queries.load(Ordering::SeqCst), 1);
+    assert_eq!(metrics.snapshot().stmt_cache_hits, 1);
+
+    // 6. Prepared UPDATE on products -> routes to Primary, invalidates BOTH text & stmt caches, emits CDC!
+    let mut prep_upd = vec![COM_STMT_PREPARE];
+    prep_upd.extend_from_slice(b"UPDATE products SET name = ? WHERE id = ?");
+    write_packet(
+        &mut client,
+        &MysqlPacket {
+            seq_id: 0,
+            payload: prep_upd,
+        },
+    )
+    .await
+    .unwrap();
+    client.flush().await.unwrap();
+    let upd_ok = read_packet(&mut client).await.unwrap().unwrap();
+    let (upd_stmt_id, _, _) = upd_ok.parse_stmt_prepare_ok().unwrap();
+    // Drain 1 param def + EOF (2 packets)
+    for _ in 0..2 {
+        let _ = read_packet(&mut client).await.unwrap().unwrap();
+    }
+
+    let mut exec_upd = vec![COM_STMT_EXECUTE];
+    exec_upd.extend_from_slice(&upd_stmt_id.to_le_bytes());
+    exec_upd.extend_from_slice(&[0x00, 0x01, 0x00, 0x00, 0x00]);
+    write_packet(
+        &mut client,
+        &MysqlPacket {
+            seq_id: 0,
+            payload: exec_upd,
+        },
+    )
+    .await
+    .unwrap();
+    client.flush().await.unwrap();
+    let upd_res = read_packet(&mut client).await.unwrap().unwrap();
+    assert!(upd_res.is_ok());
+    assert_eq!(primary_queries.load(Ordering::SeqCst), 2);
+    assert_eq!(replica_queries.load(Ordering::SeqCst), 1);
+
+    // Verify CDC event published on tenant_a:cdc:products
+    let cdc_msg = tokio::time::timeout(std::time::Duration::from_secs(2), cdc_rx.recv())
+        .await
+        .unwrap()
+        .unwrap();
+    let ev: serde_json::Value = serde_json::from_slice(&cdc_msg.payload).unwrap();
+    assert_eq!(ev["table"], "products");
+    assert_eq!(ev["op"], "UPDATE");
+    assert_eq!(ev["profile"], "modern-web-rw-split");
+
+    // 7. Re-executing prepared SELECT after UPDATE must be a Cache MISS (invalidated!)
+    write_packet(
+        &mut client,
+        &MysqlPacket {
+            seq_id: 0,
+            payload: exec_sel,
+        },
+    )
+    .await
+    .unwrap();
+    client.flush().await.unwrap();
+    for _ in 0..6 {
+        let _ = read_packet(&mut client).await.unwrap().unwrap();
+    }
+    assert_eq!(primary_queries.load(Ordering::SeqCst), 3);
+    assert_eq!(metrics.snapshot().stmt_cache_misses, 2);
+
+    // Verify Prometheus metrics include v2.4.0 counters
+    let prom = metrics_reg.render_prometheus_for_tenant("tenant_a");
+    assert!(prom.contains("qorkv_mysql_proxy_replica_reads_total{tenant=\"tenant_a\"} 1"));
+    assert!(prom.contains("qorkv_mysql_proxy_stmt_cache_hits_total{tenant=\"tenant_a\"} 1"));
+    assert!(prom.contains("qorkv_mysql_proxy_stmt_cache_misses_total{tenant=\"tenant_a\"} 2"));
 }

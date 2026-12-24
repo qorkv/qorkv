@@ -53,6 +53,21 @@ pub struct MysqlListenerConfig {
     /// Optional custom Pub/Sub channel prefix for CDC events (defaults to `<tenant>:cdc`).
     #[serde(default)]
     pub cdc_channel_prefix: Option<String>,
+    /// Optional list of Read-Replica `host:port` endpoints for Read/Write Split.
+    /// Cache-miss SELECT queries (outside transactions) route round-robin to healthy replicas
+    /// and automatically fail back to `upstream_addr` (Primary) if a replica is unavailable.
+    #[serde(default)]
+    pub read_replicas: Vec<String>,
+    /// Optional MySQL username for Read-Replica authentication (defaults to client's username).
+    #[serde(default)]
+    pub replica_user: Option<String>,
+    /// Optional MySQL password for Read-Replica `mysql_native_password` authentication.
+    #[serde(default)]
+    pub replica_password: Option<String>,
+    /// Enable Read-Through Cache + Write-Through Invalidation/CDC for modern binary
+    /// Prepared Statements (`COM_STMT_PREPARE` / `COM_STMT_EXECUTE`). Defaults to `true`.
+    #[serde(default = "default_enabled")]
+    pub cache_prepared_statements: bool,
 }
 
 /// Helper enum allowing an external profile file (.json/.yml/.yaml/.toml) to contain either

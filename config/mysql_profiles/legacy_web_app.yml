@@ -33,3 +33,11 @@ listeners:
       - products
       - customers
     cdc_stream: true
+    # Modern binary Prepared Statement caching (Go, Node, Java, Python, PDO)
+    cache_prepared_statements: true
+    # Optional Read/Write Split: cache-miss SELECTs route round-robin to replicas with auto Primary failback
+    # read_replicas:
+    #   - "10.0.0.11:3306"
+    #   - "10.0.0.12:3306"
+    # replica_user: "readonly_user"
+    # replica_password: "change-me"
