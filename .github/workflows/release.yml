@@ -16,6 +16,7 @@ jobs:
   build-binaries:
     name: Build Release (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
