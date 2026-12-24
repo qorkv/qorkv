@@ -68,6 +68,15 @@ jobs:
           helm package packaging/helm/qorkv -d site/charts
           helm repo index site/charts --url https://qorkv.github.io/qorkv/charts
 
+          cat << 'EOF' > site/charts/index.html
+          <!doctype html><html><head><meta charset="utf-8"><title>QorKV Helm Chart Repository</title></head>
+          <body style="font-family:sans-serif;max-width:720px;margin:40px auto;line-height:1.6">
+          <h1>QorKV Official Kubernetes Helm Chart Repository</h1>
+          <p><code>helm repo add qorkv https://qorkv.github.io/qorkv/charts &amp;&amp; helm repo update &amp;&amp; helm install qorkv qorkv/qorkv</code></p>
+          <p><a href="index.yaml">index.yaml</a> · <a href="https://qorkv.com/docs">qorkv.com/docs</a></p>
+          </body></html>
+          EOF
+
           cat << 'EOF' > site/index.html
           <!doctype html><html><head><meta charset="utf-8"><title>QorKV APT, YUM &amp; Helm Package Repository</title></head>
           <body style="font-family:sans-serif;max-width:720px;margin:40px auto;line-height:1.6">
