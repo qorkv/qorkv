@@ -172,6 +172,11 @@ jobs:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Helm
+        uses: azure/setup-helm@v4
+
       - uses: actions/download-artifact@v4
         with:
           pattern: release-*
@@ -211,6 +216,11 @@ jobs:
 
           # YUM/DNF index
           createrepo_c site/rpm
+
+          # Kubernetes Helm Chart repository (prevents overwriting /charts/index.yaml on releases)
+          mkdir -p site/charts
+          helm package packaging/helm/qorkv -d site/charts
+          helm repo index site/charts --url https://qorkv.github.io/qorkv/charts
 
           # Optional GPG signing when GPG_PRIVATE_KEY secret is configured
           if [ -n "${{ secrets.GPG_PRIVATE_KEY }}" ]; then
