@@ -1019,20 +1019,59 @@ fn publish_cdc_event(
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
-    let payload = serde_json::json!({
-        "profile": cfg.display_name(),
-        "tenant": cfg.tenant,
-        "table": table,
-        "op": op,
-        "timestamp": ts_ms,
-        "affected_rows": affected_rows,
-    })
-    .to_string();
+    let payload = if cfg.cdc_debezium_format {
+        let deb_op = match op {
+            "INSERT" | "REPLACE" => "c",
+            "UPDATE" => "u",
+            "DELETE" => "d",
+            _ => "u",
+        };
+        serde_json::json!({
+            "schema": { "type": "struct", "name": format!("qorkv.{}.{table}.Envelope", cfg.tenant) },
+            "payload": {
+                "before": null,
+                "after": { "affected_rows": affected_rows },
+                "source": {
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "connector": "qorkv-mysql-proxy",
+                    "name": cfg.display_name(),
+                    "ts_ms": ts_ms,
+                    "db": cfg.tenant,
+                    "table": table
+                },
+                "op": deb_op,
+                "ts_ms": ts_ms
+            }
+        })
+        .to_string()
+    } else {
+        serde_json::json!({
+            "engine": "mysql",
+            "profile": cfg.display_name(),
+            "tenant": cfg.tenant,
+            "table": table,
+            "op": op,
+            "timestamp": ts_ms,
+            "affected_rows": affected_rows,
+        })
+        .to_string()
+    };
 
     let cdc_ns = cfg.cdc_namespace();
     let channel = format!("{cdc_ns}:{table}");
     broker.publish(tenant_id, &channel, payload.as_bytes().to_vec());
     metrics.cdc_published.fetch_add(1, Ordering::Relaxed);
+
+    if cfg.cdc_topic {
+        let topic_name = format!("cdc.{}.{table}", cfg.tenant);
+        let _ = engine.topic_produce(
+            tenant_id,
+            &topic_name,
+            Some(table),
+            payload.as_bytes().to_vec(),
+            cfg.cdc_topic_partitions,
+        );
+    }
 
     if cfg.cdc_stream {
         let stream_key = format!("{cdc_ns}:stream:{table}");

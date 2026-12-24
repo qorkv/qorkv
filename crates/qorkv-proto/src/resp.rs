@@ -1500,6 +1500,115 @@ fn parse_args(args: Vec<Vec<u8>>) -> Result<Command, ProtoError> {
                 delta,
             })
         }
+        "QOR.TOPIC.CREATE" => {
+            if args.len() < 2 || args.len() > 4 {
+                return Err(ProtoError::WrongArity("QOR.TOPIC.CREATE".to_string()));
+            }
+            let partitions = if args.len() >= 3 {
+                as_str(&args[2])?
+                    .parse::<u32>()
+                    .map_err(|_| ProtoError::Malformed("invalid partitions".to_string()))?
+            } else {
+                4
+            };
+            let retention_max = if args.len() == 4 {
+                as_str(&args[3])?
+                    .parse::<usize>()
+                    .map_err(|_| ProtoError::Malformed("invalid retention_max".to_string()))?
+            } else {
+                10_000
+            };
+            Ok(Command::QorTopicCreate {
+                topic: as_str(&args[1])?,
+                partitions,
+                retention_max,
+            })
+        }
+        "QOR.TOPIC.PRODUCE" => {
+            if args.len() != 4 {
+                return Err(ProtoError::WrongArity("QOR.TOPIC.PRODUCE".to_string()));
+            }
+            let raw_key = as_str(&args[2])?;
+            let key = if raw_key == "-" || raw_key.is_empty() {
+                None
+            } else {
+                Some(raw_key)
+            };
+            Ok(Command::QorTopicProduce {
+                topic: as_str(&args[1])?,
+                key,
+                payload: args[3].clone(),
+            })
+        }
+        "QOR.TOPIC.CONSUME" => {
+            if args.len() < 4 || args.len() > 5 {
+                return Err(ProtoError::WrongArity("QOR.TOPIC.CONSUME".to_string()));
+            }
+            let partition = as_str(&args[3])?
+                .parse::<u32>()
+                .map_err(|_| ProtoError::Malformed("invalid partition".to_string()))?;
+            let count = if args.len() == 5 {
+                as_str(&args[4])?
+                    .parse::<usize>()
+                    .map_err(|_| ProtoError::Malformed("invalid count".to_string()))?
+            } else {
+                10
+            };
+            Ok(Command::QorTopicConsume {
+                topic: as_str(&args[1])?,
+                group: as_str(&args[2])?,
+                partition,
+                count,
+            })
+        }
+        "QOR.TOPIC.SEEK" => {
+            if args.len() != 5 {
+                return Err(ProtoError::WrongArity("QOR.TOPIC.SEEK".to_string()));
+            }
+            let partition = as_str(&args[3])?
+                .parse::<u32>()
+                .map_err(|_| ProtoError::Malformed("invalid partition".to_string()))?;
+            let offset = as_str(&args[4])?
+                .parse::<u64>()
+                .map_err(|_| ProtoError::Malformed("invalid offset".to_string()))?;
+            Ok(Command::QorTopicSeek {
+                topic: as_str(&args[1])?,
+                group: as_str(&args[2])?,
+                partition,
+                offset,
+            })
+        }
+        "QOR.TOPIC.DLQ" => {
+            if args.len() < 5 || args.len() > 6 {
+                return Err(ProtoError::WrongArity("QOR.TOPIC.DLQ".to_string()));
+            }
+            let partition = as_str(&args[3])?
+                .parse::<u32>()
+                .map_err(|_| ProtoError::Malformed("invalid partition".to_string()))?;
+            let offset = as_str(&args[4])?
+                .parse::<u64>()
+                .map_err(|_| ProtoError::Malformed("invalid offset".to_string()))?;
+            let reason = if args.len() == 6 {
+                as_str(&args[5])?
+            } else {
+                "processing_failed".to_string()
+            };
+            Ok(Command::QorTopicDlq {
+                topic: as_str(&args[1])?,
+                group: as_str(&args[2])?,
+                partition,
+                offset,
+                reason,
+            })
+        }
+        "QOR.TOPIC.INFO" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("QOR.TOPIC.INFO".to_string()));
+            }
+            Ok(Command::QorTopicInfo {
+                topic: as_str(&args[1])?,
+            })
+        }
         "SUBSCRIBE" => {
             if args.len() < 2 {
                 return Err(ProtoError::WrongArity("SUBSCRIBE".to_string()));

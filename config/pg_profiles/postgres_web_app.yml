@@ -28,3 +28,8 @@ listeners:
       - products
       - users
     cdc_stream: true
+    # Embedded Kafka-style Partitioned Topic CDC (cdc.<tenant>.<table>) with SEEK replay & DLQ
+    cdc_topic: true
+    cdc_topic_partitions: 4
+    # Set true to emit Debezium-compatible JSON envelopes for Kafka / Flink / ClickHouse consumers
+    cdc_debezium_format: false

@@ -47,6 +47,16 @@ pub struct MysqlListenerConfig {
     /// Optional: also append CDC JSON events to a durable QorKV Stream (`<cdc_prefix>:stream:<table>`).
     #[serde(default)]
     pub cdc_stream: bool,
+    /// Optional: also publish CDC events into an embedded Kafka-style Partitioned Topic (`cdc.<tenant>.<table>`).
+    #[serde(default)]
+    pub cdc_topic: bool,
+    /// Number of partitions for the embedded CDC topic when `cdc_topic = true` (default 4).
+    #[serde(default = "default_cdc_topic_partitions")]
+    pub cdc_topic_partitions: u32,
+    /// Optional: emit CDC events in Debezium-compatible JSON envelope format (`{"payload":{"source":...,"op":"c"|"u"|"d","ts_ms":...}}`)
+    /// so Kafka Connect / Debezium / Flink / ClickHouse consumers can ingest them without schema changes.
+    #[serde(default)]
+    pub cdc_debezium_format: bool,
     /// Optional custom key prefix for cached queries (defaults to `<tenant>:mysql`).
     #[serde(default)]
     pub cache_key_prefix: Option<String>,
@@ -89,6 +99,10 @@ fn default_cache_ttl_secs() -> u64 {
 
 fn default_max_cache_bytes() -> usize {
     2 * 1024 * 1024 // 2 MiB max cached resultset size
+}
+
+fn default_cdc_topic_partitions() -> u32 {
+    4
 }
 
 fn matches_pattern(table_lower: &str, rule: &str) -> bool {

@@ -365,6 +365,38 @@ pub enum Command {
         path: String,
         delta: f64,
     },
+    QorTopicCreate {
+        topic: String,
+        partitions: u32,
+        retention_max: usize,
+    },
+    QorTopicProduce {
+        topic: String,
+        key: Option<String>,
+        payload: Vec<u8>,
+    },
+    QorTopicConsume {
+        topic: String,
+        group: String,
+        partition: u32,
+        count: usize,
+    },
+    QorTopicSeek {
+        topic: String,
+        group: String,
+        partition: u32,
+        offset: u64,
+    },
+    QorTopicDlq {
+        topic: String,
+        group: String,
+        partition: u32,
+        offset: u64,
+        reason: String,
+    },
+    QorTopicInfo {
+        topic: String,
+    },
     QorAuditVerify,
     QorMetrics,
     QorHotKeys {

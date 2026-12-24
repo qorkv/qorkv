@@ -279,6 +279,9 @@ async fn pg_v3_proxy_handshake_cache_invalidation_cdc_tx_and_extended_query() {
             exclude_query_patterns: vec!["NO_QORKV_CACHE".into()],
             cdc_tables: vec!["products".into()],
             cdc_stream: true,
+            cdc_topic: true,
+            cdc_topic_partitions: 1,
+            cdc_debezium_format: false,
             cache_key_prefix: None,
             cdc_channel_prefix: None,
         },
@@ -405,8 +408,24 @@ async fn pg_v3_proxy_handshake_cache_invalidation_cdc_tx_and_extended_query() {
     assert_eq!(ev2["op"], "UPDATE");
     assert_eq!(ev2["affected_rows"], 1);
 
-    // 7. Verify Prometheus metrics output for PostgreSQL proxy
+    // 7. Verify Prometheus metrics & Embedded Kafka-style Partitioned Topic CDC (consume + SEEK 0 replay)
     let prom = metrics_reg.render_prometheus_for_tenant("tenant_a");
     assert!(prom.contains("qorkv_pg_proxy_cache_hits_total{tenant=\"tenant_a\"} 1"));
     assert!(prom.contains("qorkv_pg_proxy_cdc_published_total{tenant=\"tenant_a\"} 2"));
+
+    let topic_recs = engine
+        .topic_consume(TenantId(1), "cdc.tenant_a.products", "search_sync", 0, 10)
+        .unwrap();
+    assert_eq!(topic_recs.len(), 2);
+    assert_eq!(
+        engine
+            .topic_seek(TenantId(1), "cdc.tenant_a.products", "search_sync", 0, 0)
+            .unwrap(),
+        0
+    );
+    let replayed = engine
+        .topic_consume(TenantId(1), "cdc.tenant_a.products", "search_sync", 0, 1)
+        .unwrap();
+    assert_eq!(replayed.len(), 1);
+    assert_eq!(replayed[0].offset, 0);
 }

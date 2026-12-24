@@ -1026,6 +1026,112 @@ impl QorkvEngine {
         Ok(next)
     }
 
+    // -------------------------------------------------------------------------
+    // EMBEDDED KAFKA-STYLE PARTITIONED EVENT TOPICS (QOR.TOPIC.*)
+    // -------------------------------------------------------------------------
+
+    pub fn topic_create(
+        &self,
+        tenant: TenantId,
+        topic: &str,
+        partitions: u32,
+        retention_max: usize,
+    ) -> Result<(u32, usize), CoreError> {
+        self.ensure_writable()?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut guard = rt
+            .topics
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("topic lock poisoned")))?;
+        Ok(guard.create(topic, partitions, retention_max))
+    }
+
+    pub fn topic_produce(
+        &self,
+        tenant: TenantId,
+        topic: &str,
+        key: Option<&str>,
+        payload: Vec<u8>,
+        default_partitions: u32,
+    ) -> Result<(u32, u64), CoreError> {
+        self.ensure_writable()?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut guard = rt
+            .topics
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("topic lock poisoned")))?;
+        Ok(guard.produce(topic, key, payload, default_partitions))
+    }
+
+    pub fn topic_consume(
+        &self,
+        tenant: TenantId,
+        topic: &str,
+        group: &str,
+        partition: u32,
+        count: usize,
+    ) -> Result<Vec<crate::topics::TopicRecord>, CoreError> {
+        let rt = self.tenant_rt(tenant)?;
+        let mut guard = rt
+            .topics
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("topic lock poisoned")))?;
+        guard
+            .consume(topic, group, partition, count)
+            .map_err(CoreError::Codec)
+    }
+
+    pub fn topic_seek(
+        &self,
+        tenant: TenantId,
+        topic: &str,
+        group: &str,
+        partition: u32,
+        offset: u64,
+    ) -> Result<u64, CoreError> {
+        let rt = self.tenant_rt(tenant)?;
+        let mut guard = rt
+            .topics
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("topic lock poisoned")))?;
+        guard
+            .seek(topic, group, partition, offset)
+            .map_err(CoreError::Codec)
+    }
+
+    pub fn topic_dlq(
+        &self,
+        tenant: TenantId,
+        topic: &str,
+        group: &str,
+        partition: u32,
+        offset: u64,
+        reason: &str,
+    ) -> Result<(u32, u64), CoreError> {
+        self.ensure_writable()?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut guard = rt
+            .topics
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("topic lock poisoned")))?;
+        guard
+            .route_to_dlq(topic, group, partition, offset, reason)
+            .map_err(CoreError::Codec)
+    }
+
+    pub fn topic_info(
+        &self,
+        tenant: TenantId,
+        topic: &str,
+    ) -> Result<serde_json::Value, CoreError> {
+        let rt = self.tenant_rt(tenant)?;
+        let guard = rt
+            .topics
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("topic lock poisoned")))?;
+        Ok(guard.info(topic))
+    }
+
     /// Rewrites live WarmDisk pointers for a tenant into a compacted slab file, reclaiming dead space.
     pub fn compact_tenant_disk(&self, tenant: TenantId) -> Result<(usize, usize), CoreError> {
         let rt = self.tenant_rt(tenant)?;

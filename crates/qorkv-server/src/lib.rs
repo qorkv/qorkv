@@ -1730,6 +1730,113 @@ fn execute_command_with_broker(
                         Err(e) => Reply::Error(format!("ERR {e}")),
                     }
                 }
+                Command::QorTopicCreate {
+                    topic,
+                    partitions,
+                    retention_max,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&topic]) {
+                        return err;
+                    }
+                    match engine.topic_create(tid, &topic, partitions, retention_max) {
+                        Ok((p, r)) => Reply::Array(vec![
+                            Reply::Simple("OK".to_string()),
+                            Reply::Integer(p as i64),
+                            Reply::Integer(r as i64),
+                        ]),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorTopicProduce {
+                    topic,
+                    key,
+                    payload,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&topic]) {
+                        return err;
+                    }
+                    match engine.topic_produce(
+                        tid,
+                        &topic,
+                        key.as_deref(),
+                        payload,
+                        qorkv_core::topics::DEFAULT_PARTITIONS,
+                    ) {
+                        Ok((part, off)) => Reply::Array(vec![
+                            Reply::Integer(part as i64),
+                            Reply::Integer(off as i64),
+                        ]),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorTopicConsume {
+                    topic,
+                    group,
+                    partition,
+                    count,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&topic]) {
+                        return err;
+                    }
+                    match engine.topic_consume(tid, &topic, &group, partition, count) {
+                        Ok(recs) => Reply::Array(
+                            recs.into_iter()
+                                .map(|r| {
+                                    Reply::Array(vec![
+                                        Reply::Integer(r.partition as i64),
+                                        Reply::Integer(r.offset as i64),
+                                        Reply::Integer(r.timestamp_ms as i64),
+                                        r.key
+                                            .map(|k| Reply::Bulk(k.into_bytes()))
+                                            .unwrap_or(Reply::Nil),
+                                        Reply::Bulk(r.payload),
+                                    ])
+                                })
+                                .collect(),
+                        ),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorTopicSeek {
+                    topic,
+                    group,
+                    partition,
+                    offset,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&topic]) {
+                        return err;
+                    }
+                    match engine.topic_seek(tid, &topic, &group, partition, offset) {
+                        Ok(new_off) => Reply::Integer(new_off as i64),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorTopicDlq {
+                    topic,
+                    group,
+                    partition,
+                    offset,
+                    reason,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&topic]) {
+                        return err;
+                    }
+                    match engine.topic_dlq(tid, &topic, &group, partition, offset, &reason) {
+                        Ok((p, o)) => {
+                            Reply::Array(vec![Reply::Integer(p as i64), Reply::Integer(o as i64)])
+                        }
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorTopicInfo { topic } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&topic]) {
+                        return err;
+                    }
+                    match engine.topic_info(tid, &topic) {
+                        Ok(val) => Reply::Bulk(val.to_string().into_bytes()),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
                 Command::QorAuditVerify => {
                     if let Some(err) = check_rbac(principal, Permission::Ops, &[]) {
                         engine.audit_record(

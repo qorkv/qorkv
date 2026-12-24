@@ -39,6 +39,15 @@ pub struct PgListenerConfig {
     pub cdc_tables: Vec<String>,
     #[serde(default)]
     pub cdc_stream: bool,
+    /// Optional: publish CDC events into an embedded Kafka-style Partitioned Topic (`cdc.<tenant>.<table>`).
+    #[serde(default)]
+    pub cdc_topic: bool,
+    /// Number of partitions for the embedded CDC topic when `cdc_topic = true` (default 4).
+    #[serde(default = "default_cdc_topic_partitions")]
+    pub cdc_topic_partitions: u32,
+    /// Optional: emit Debezium-compatible JSON envelope format for Kafka/Flink/ClickHouse consumers.
+    #[serde(default)]
+    pub cdc_debezium_format: bool,
     #[serde(default)]
     pub cache_key_prefix: Option<String>,
     #[serde(default)]
@@ -62,6 +71,10 @@ fn default_cache_ttl_secs() -> u64 {
 
 fn default_max_cache_bytes() -> usize {
     2 * 1024 * 1024
+}
+
+fn default_cdc_topic_partitions() -> u32 {
+    4
 }
 
 fn matches_pattern(table_lower: &str, rule: &str) -> bool {
