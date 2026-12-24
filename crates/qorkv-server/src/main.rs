@@ -21,6 +21,9 @@ struct Cli {
     /// Optional external MySQL Proxy profile files (.json, .yml, .yaml, or .toml); repeatable
     #[arg(long = "mysql-proxy-config")]
     mysql_proxy_configs: Vec<PathBuf>,
+    /// Optional external PostgreSQL Proxy profile files (.json, .yml, .yaml, or .toml); repeatable
+    #[arg(long = "pg-proxy-config")]
+    pg_proxy_configs: Vec<PathBuf>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -45,6 +48,8 @@ struct ServerConfigFile {
     unix_socket: Option<PathBuf>,
     #[serde(default)]
     mysql_proxy: Option<qorkv_server::mysql_proxy::config::MysqlProxyConfig>,
+    #[serde(default)]
+    pg_proxy: Option<qorkv_server::pg_proxy::config::PgProxyConfig>,
     tenants: Vec<TenantConfig>,
 }
 
@@ -78,7 +83,7 @@ fn load_server_config(
         .unwrap_or_default();
     let cfg = match ext.as_str() {
         "json" => serde_json::from_str(&raw)?,
-        "yml" | "yaml" => serde_yaml_ng::from_str(&raw)?,
+        "yml" | "yaml" => serde_saphyr::from_str(&raw)?,
         _ => toml::from_str(&raw)?,
     };
     Ok(cfg)
@@ -149,6 +154,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let shared_broker = Arc::new(qorkv_server::pubsub::PubSubBroker::new());
     let mysql_metrics_registry =
         Arc::new(qorkv_server::mysql_proxy::metrics::MysqlProxyMetricsRegistry::default());
+    let pg_metrics_registry =
+        Arc::new(qorkv_server::pg_proxy::metrics::PgProxyMetricsRegistry::default());
 
     let base_mp_cfg = cfg.mysql_proxy.unwrap_or_default();
     let mysql_listeners = base_mp_cfg
@@ -175,6 +182,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             Arc::clone(&engine),
             Arc::clone(&shared_broker),
             Arc::clone(&mysql_metrics_registry),
+            lcfg,
+            tcp,
+        )
+        .await;
+    }
+
+    let base_pg_cfg = cfg.pg_proxy.unwrap_or_default();
+    let pg_listeners = base_pg_cfg
+        .resolve_all_listeners(cli.config.parent(), &cli.pg_proxy_configs)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e))?;
+
+    for lcfg in pg_listeners {
+        if !lcfg.enabled {
+            continue;
+        }
+        let tcp = TcpListener::bind(&lcfg.listen_addr).await?;
+        println!(
+            "QorKV PostgreSQL Proxy [{}] listening: {} -> {} (tenant: {}, ttl: {}s, cache_tables: {:?}, exclude_tables: {:?}, cdc_tables: {:?})",
+            lcfg.display_name(),
+            lcfg.listen_addr,
+            lcfg.upstream_addr,
+            lcfg.tenant,
+            lcfg.cache_ttl_secs,
+            lcfg.cacheable_tables,
+            lcfg.exclude_tables,
+            lcfg.cdc_tables
+        );
+        let _ = qorkv_server::pg_proxy::serve_pg_proxy_listener(
+            Arc::clone(&engine),
+            Arc::clone(&shared_broker),
+            Arc::clone(&pg_metrics_registry),
             lcfg,
             tcp,
         )
@@ -212,11 +250,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         tls_acceptor,
         Arc::clone(&shared_guard),
     ));
-    tokio::spawn(qorkv_server::serve_metrics_listener_with_mysql_metrics(
+    tokio::spawn(qorkv_server::serve_metrics_listener_with_proxy_metrics(
         Arc::clone(&engine),
         metrics_listener,
         shared_guard,
         mysql_metrics_registry,
+        pg_metrics_registry,
     ));
 
     let _ = tokio::signal::ctrl_c().await;

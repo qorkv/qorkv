@@ -1,13 +1,12 @@
 use qorkv_core::engine::QorkvEngine;
 use qorkv_core::replication::ReplEvent;
 use serde::Deserialize;
-use std::fs::File;
-use std::io::BufReader as StdBufReader;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader};
 use tokio::net::TcpStream;
-use tokio_rustls::rustls::pki_types::ServerName;
+use tokio_rustls::rustls::pki_types::pem::PemObject;
+use tokio_rustls::rustls::pki_types::{CertificateDer, ServerName};
 use tokio_rustls::rustls::{ClientConfig, RootCertStore};
 use tokio_rustls::TlsConnector;
 
@@ -56,8 +55,11 @@ pub fn spawn_replica_sync(engine: Arc<QorkvEngine>, cfg: ReplicationConfig) {
 fn build_tls_connector(ca_path: Option<&str>) -> std::io::Result<TlsConnector> {
     let mut roots = RootCertStore::empty();
     if let Some(path) = ca_path {
-        let mut reader = StdBufReader::new(File::open(path)?);
-        let certs: Vec<_> = rustls_pemfile::certs(&mut reader).collect::<Result<Vec<_>, _>>()?;
+        let iter = CertificateDer::pem_file_iter(path)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()))?;
+        let certs: Vec<_> = iter
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string()))?;
         for c in certs {
             roots.add(c).map_err(|e| {
                 std::io::Error::new(std::io::ErrorKind::InvalidInput, e.to_string())

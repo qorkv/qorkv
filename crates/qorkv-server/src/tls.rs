@@ -1,8 +1,7 @@
 use serde::Deserialize;
-use std::fs::File;
-use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use tokio_rustls::rustls::pki_types::pem::PemObject;
 use tokio_rustls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use tokio_rustls::rustls::server::WebPkiClientVerifier;
 use tokio_rustls::rustls::{RootCertStore, ServerConfig};
@@ -60,10 +59,9 @@ pub fn build_tls_acceptor_from_der(
 }
 
 fn load_certs(path: &Path) -> Result<Vec<CertificateDer<'static>>, String> {
-    let file = File::open(path)
+    let iter = CertificateDer::pem_file_iter(path)
         .map_err(|e| format!("failed to open cert file '{}': {e}", path.display()))?;
-    let mut reader = BufReader::new(file);
-    let certs: Result<Vec<_>, _> = rustls_pemfile::certs(&mut reader).collect();
+    let certs: Result<Vec<_>, _> = iter.collect();
     let certs = certs.map_err(|e| format!("failed to parse PEM certs: {e}"))?;
     if certs.is_empty() {
         return Err(format!("no certificates found in '{}'", path.display()));
@@ -72,10 +70,6 @@ fn load_certs(path: &Path) -> Result<Vec<CertificateDer<'static>>, String> {
 }
 
 fn load_private_key(path: &Path) -> Result<PrivateKeyDer<'static>, String> {
-    let file = File::open(path)
-        .map_err(|e| format!("failed to open key file '{}': {e}", path.display()))?;
-    let mut reader = BufReader::new(file);
-    rustls_pemfile::private_key(&mut reader)
-        .map_err(|e| format!("failed to parse PEM private key: {e}"))?
-        .ok_or_else(|| format!("no private key found in '{}'", path.display()))
+    PrivateKeyDer::from_pem_file(path)
+        .map_err(|e| format!("failed to parse PEM private key '{}': {e}", path.display()))
 }

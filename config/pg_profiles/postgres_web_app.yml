@@ -1,0 +1,30 @@
+# Generic YAML Profile: PostgreSQL 9.x–17.x Web / SaaS Application
+# Usage:
+#   qorkv-server --config config/qorkv.example.toml --pg-proxy-config config/pg_profiles/postgres_web_app.yml
+listeners:
+  - name: postgres-web-app
+    enabled: true
+    tenant: tenant_a
+    listen_addr: "127.0.0.1:5432"
+    upstream_addr: "127.0.0.1:5433"
+    cache_ttl_secs: 45
+    max_cache_bytes: 524288
+    cacheable_tables:
+      - "*"
+    exclude_tables:
+      - sessions
+      - pg_*
+      - audit_*
+      - migrations
+    table_ttls:
+      categories: 300
+      settings: 600
+      products: 30
+    exclude_query_patterns:
+      - "NO_QORKV_CACHE"
+      - "FOR UPDATE"
+    cdc_tables:
+      - orders
+      - products
+      - users
+    cdc_stream: true

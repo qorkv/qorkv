@@ -42,6 +42,21 @@ enable_wal = true
 #   categories = 300
 #   products = 30
 
+# Optional Transparent PostgreSQL 9.x–17.x Wire v3 Proxy (Read-Through Cache + Write-Through Pub/Sub CDC)
+# [pg_proxy]
+# profile_files = ["pg_profiles/postgres_web_app.yml"]
+#   [[pg_proxy.listeners]]
+#   name = "postgres-app"
+#   enabled = true
+#   tenant = "tenant_a"
+#   listen_addr = "127.0.0.1:5432"
+#   upstream_addr = "127.0.0.1:5433"
+#   cache_ttl_secs = 30
+#   cacheable_tables = ["products", "categories", "settings"]
+#   exclude_tables = ["sessions", "pg_*", "audit_*"]
+#   cdc_tables = ["orders", "products"]
+#   cdc_stream = true
+
 [[tenants]]
 id = 1
 name = "tenant_a"

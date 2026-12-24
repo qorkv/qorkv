@@ -21,8 +21,8 @@ jobs:
     name: Safety, Format & Clippy Gate
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
       - name: Enforce #![forbid(unsafe_code)] across all crates
@@ -45,8 +45,8 @@ jobs:
       matrix:
         os: [ ubuntu-latest, macos-latest, windows-latest ]
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Run full workspace unit & TCP integration tests
         run: cargo test --workspace
 
@@ -54,8 +54,8 @@ jobs:
     name: Release Stress & RAM Quota Smoke
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
       - name: Run release qorkv-bench (25K keys, AES-256-GCM hybrid spill)
         run: cargo run --release -p qorkv-bench -- --keys 25000 --threads 4 --ram-limit-mib 8
       - name: Run release TCP pipelined network benchmark smoke
@@ -65,7 +65,7 @@ jobs:
     name: Dependency CVE Audit
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: taiki-e/install-action@cargo-audit
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: taiki-e/install-action@28a0d61e3ae07a4ef85199c7f350b69fa59f8d3e # cargo-audit
       - name: Run cargo audit (fail on vulnerabilities)
         run: cargo audit

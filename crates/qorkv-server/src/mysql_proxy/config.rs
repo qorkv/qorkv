@@ -149,7 +149,7 @@ pub fn load_profile_file(path: &Path) -> Result<Vec<MysqlListenerConfig>, String
     let doc: ProfileDocument = match ext.as_str() {
         "json" => serde_json::from_str(&raw)
             .map_err(|e| format!("invalid JSON in profile '{}': {e}", path.display()))?,
-        "yml" | "yaml" => serde_yaml_ng::from_str(&raw)
+        "yml" | "yaml" => serde_saphyr::from_str(&raw)
             .map_err(|e| format!("invalid YAML in profile '{}': {e}", path.display()))?,
         "toml" => toml::from_str(&raw)
             .map_err(|e| format!("invalid TOML in profile '{}': {e}", path.display()))?,

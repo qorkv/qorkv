@@ -133,14 +133,15 @@ QorKV includes an optional, `#![forbid(unsafe_code)]`, transparent **MySQL Wire-
 - **Multi-Tenant & Pluggable Profiles (JSON / YAML / TOML):** Works with any legacy web app (PHP/ASP/CMS), desktop software (ERP/Delphi/C++/.NET), or real-time game server. Configure inline or load external `.json`, `.yml`/`.yaml`, or `.toml` profile files via `mysql_proxy.profile_files` or `--mysql-proxy-config`, with per-table TTLs (`table_ttls`), blacklists (`exclude_tables`), query passthrough patterns (`exclude_query_patterns`), and custom key/CDC prefixes. Monitor all counters on `/metrics`.
 
 ```bash
-# Main config supports .toml, .yml/.yaml, or .json; attach any number of app profiles:
+# Main config supports .toml, .yml/.yaml, or .json; attach any number of MySQL or PostgreSQL profiles:
 qorkv-server --config config/qorkv.example.toml \
   --mysql-proxy-config config/mysql_profiles/legacy_web_app.yml \
   --mysql-proxy-config config/mysql_profiles/desktop_erp.json \
-  --mysql-proxy-config config/mysql_profiles/realtime_app.toml
+  --mysql-proxy-config config/mysql_profiles/realtime_app.toml \
+  --pg-proxy-config config/pg_profiles/postgres_web_app.yml
 ```
 
-See ready-to-use profile templates in [`config/mysql_profiles/`](config/mysql_profiles/) (`legacy_web_app.yml`, `desktop_erp.json`, `realtime_app.toml`).
+See ready-to-use profile templates in [`config/mysql_profiles/`](config/mysql_profiles/) and [`config/pg_profiles/`](config/pg_profiles/) (`postgres_web_app.yml`). PostgreSQL Wire Protocol v3.0 (`pg_proxy`) supports SCRAM-SHA-256 / MD5 / TLS passthrough, exact `ReadyForQuery` transaction tracking, Read-Through Cache, Extended Query (`Parse`/`Bind`/`Execute`/`Sync`) mutation invalidation, and live Pub/Sub + Stream CDC.
 
 ---
 

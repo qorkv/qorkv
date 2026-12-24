@@ -23,6 +23,7 @@ pub async fn handle_http_connection(
     engine: Arc<QorkvEngine>,
     guard: Arc<IpAuthGuard>,
     mysql_metrics: Arc<crate::mysql_proxy::metrics::MysqlProxyMetricsRegistry>,
+    pg_metrics: Arc<crate::pg_proxy::metrics::PgProxyMetricsRegistry>,
     peer_ip: IpAddr,
     mut stream: TcpStream,
 ) -> std::io::Result<()> {
@@ -68,6 +69,7 @@ pub async fn handle_http_connection(
                 let mut body = engine.prometheus_metrics_for_tenant(principal.tenant);
                 if let Some(tname) = engine.tenant_name(principal.tenant) {
                     body.push_str(&mysql_metrics.render_prometheus_for_tenant(tname));
+                    body.push_str(&pg_metrics.render_prometheus_for_tenant(tname));
                 }
                 ("200 OK", "text/plain; version=0.0.4; charset=utf-8", body)
             }

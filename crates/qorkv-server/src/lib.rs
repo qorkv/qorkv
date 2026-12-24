@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod mysql_proxy;
+pub mod pg_proxy;
 pub mod pubsub;
 pub mod replication_client;
 pub mod security_guard;
@@ -52,6 +53,23 @@ pub async fn serve_metrics_listener_with_mysql_metrics(
     guard: Arc<IpAuthGuard>,
     mysql_metrics: Arc<mysql_proxy::metrics::MysqlProxyMetricsRegistry>,
 ) {
+    serve_metrics_listener_with_proxy_metrics(
+        engine,
+        listener,
+        guard,
+        mysql_metrics,
+        Arc::new(pg_proxy::metrics::PgProxyMetricsRegistry::default()),
+    )
+    .await;
+}
+
+pub async fn serve_metrics_listener_with_proxy_metrics(
+    engine: Arc<QorkvEngine>,
+    listener: TcpListener,
+    guard: Arc<IpAuthGuard>,
+    mysql_metrics: Arc<mysql_proxy::metrics::MysqlProxyMetricsRegistry>,
+    pg_metrics: Arc<pg_proxy::metrics::PgProxyMetricsRegistry>,
+) {
     let sem = Arc::new(Semaphore::new(DEFAULT_MAX_CONNECTIONS));
     loop {
         let (stream, addr) = match listener.accept().await {
@@ -69,9 +87,10 @@ pub async fn serve_metrics_listener_with_mysql_metrics(
         let eng = Arc::clone(&engine);
         let g = Arc::clone(&guard);
         let mm = Arc::clone(&mysql_metrics);
+        let pm = Arc::clone(&pg_metrics);
         tokio::spawn(async move {
             let _permit = permit;
-            let _ = studio::handle_http_connection(eng, g, mm, addr.ip(), stream).await;
+            let _ = studio::handle_http_connection(eng, g, mm, pm, addr.ip(), stream).await;
         });
     }
 }
