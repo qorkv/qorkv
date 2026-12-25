@@ -226,7 +226,22 @@ pub fn parse_frontend_execute(body: &[u8]) -> Option<String> {
     Some(String::from_utf8_lossy(&body[..nul]).to_string())
 }
 
+/// Serializes cached PostgreSQL Backend messages directly into ready-to-send Wire v3 frames
+/// (`[msg_type: 1 byte][len: 4 bytes BE][body]`) for single-syscall zero-allocation cache HITs.
+pub fn encode_pg_wire_frames(msgs: &[PgMessage]) -> Vec<u8> {
+    let total: usize = msgs.iter().map(|m| 5 + m.body.len()).sum();
+    let mut out = Vec::with_capacity(total);
+    for m in msgs {
+        out.push(m.tag);
+        let len = (m.body.len() + 4) as u32;
+        out.extend_from_slice(&len.to_be_bytes());
+        out.extend_from_slice(&m.body);
+    }
+    out
+}
+
 /// Serializes cached PostgreSQL Backend messages into a compact buffer for QorKV Hot RAM.
+#[allow(dead_code)]
 pub fn encode_cached_pg_messages(msgs: &[PgMessage]) -> Vec<u8> {
     let total: usize = 4 + msgs.iter().map(|m| 5 + m.body.len()).sum::<usize>();
     let mut out = Vec::with_capacity(total);
@@ -240,6 +255,7 @@ pub fn encode_cached_pg_messages(msgs: &[PgMessage]) -> Vec<u8> {
 }
 
 /// Deserializes cached PostgreSQL Backend messages from QorKV Hot RAM.
+#[allow(dead_code)]
 pub fn decode_cached_pg_messages(buf: &[u8]) -> Option<Vec<PgMessage>> {
     if buf.len() < 4 {
         return None;

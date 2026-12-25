@@ -155,7 +155,24 @@ pub fn column_def_is_blob(payload: &[u8]) -> bool {
     matches!(col_type, 0xF9..=0xFC | 0xFF)
 }
 
+/// Serializes a list of MySQL packets directly into ready-to-send MySQL wire frames
+/// (`[len: 3 bytes LE][seq: 1 byte][payload]`) so cache HITs can flush in a single zero-allocation `write_all`.
+pub fn encode_wire_frames(packets: &[MysqlPacket]) -> Vec<u8> {
+    let total: usize = packets.iter().map(|p| 4 + p.payload.len()).sum();
+    let mut out = Vec::with_capacity(total);
+    for p in packets {
+        let len = p.payload.len();
+        out.push((len & 0xFF) as u8);
+        out.push(((len >> 8) & 0xFF) as u8);
+        out.push(((len >> 16) & 0xFF) as u8);
+        out.push(p.seq_id);
+        out.extend_from_slice(&p.payload);
+    }
+    out
+}
+
 /// Serializes a list of MySQL packets into a compact byte buffer for QorKV RAM caching.
+#[allow(dead_code)]
 pub fn encode_cached_packets(packets: &[MysqlPacket]) -> Vec<u8> {
     let total: usize = 4 + packets.iter().map(|p| 5 + p.payload.len()).sum::<usize>();
     let mut out = Vec::with_capacity(total);
@@ -169,6 +186,7 @@ pub fn encode_cached_packets(packets: &[MysqlPacket]) -> Vec<u8> {
 }
 
 /// Deserializes cached MySQL packets from QorKV hot RAM.
+#[allow(dead_code)]
 pub fn decode_cached_packets(buf: &[u8]) -> Option<Vec<MysqlPacket>> {
     if buf.len() < 4 {
         return None;

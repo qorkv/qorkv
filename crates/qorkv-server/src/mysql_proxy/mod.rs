@@ -18,8 +18,8 @@ use crate::singleflight::{FlightRole, SingleflightGroup};
 use config::MysqlListenerConfig;
 use metrics::{MysqlProxyMetrics, MysqlProxyMetricsRegistry};
 use packet::{
-    column_def_is_blob, decode_cached_packets, encode_cached_packets, read_lenenc_int, read_packet,
-    write_packet, MysqlPacket, CLIENT_DEPRECATE_EOF, CLIENT_SSL, COM_INIT_DB, COM_QUERY, COM_QUIT,
+    column_def_is_blob, encode_wire_frames, read_lenenc_int, read_packet, write_packet,
+    MysqlPacket, CLIENT_DEPRECATE_EOF, CLIENT_SSL, COM_INIT_DB, COM_QUERY, COM_QUIT,
     COM_STMT_CLOSE, COM_STMT_EXECUTE, COM_STMT_PREPARE, COM_STMT_RESET, COM_STMT_SEND_LONG_DATA,
 };
 use qorkv_core::engine::QorkvEngine;
@@ -351,11 +351,8 @@ async fn handle_mysql_connection(
                         let cache_key = stmt_cache_key(&cache_ns, &normalized_sql, param_bytes);
 
                         if let Ok(Some(cached_bytes)) = engine.get(tenant_id, &cache_key) {
-                            if let Some(pkts) = decode_cached_packets(&cached_bytes) {
-                                for pkt in &pkts {
-                                    write_packet(&mut client, pkt).await?;
-                                }
-                                client.flush().await?;
+                            if !cached_bytes.is_empty() {
+                                client.write_all(&cached_bytes).await?;
                                 metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
                                 metrics.stmt_cache_hits.fetch_add(1, Ordering::Relaxed);
                                 continue;
@@ -377,7 +374,7 @@ async fn handle_mysql_connection(
                         .await?;
 
                         if let Some(captured) = outcome.captured_packets {
-                            let encoded = encode_cached_packets(&captured);
+                            let encoded = encode_wire_frames(&captured);
                             let ttl_secs = cfg.effective_ttl_secs(&tables);
                             let ttl_ms = Some(ttl_secs.saturating_mul(1000));
                             if engine
@@ -495,13 +492,10 @@ async fn handle_mysql_connection(
             {
                 let cache_key = query_cache_key(&cache_ns, &normalized_sql);
 
-                // 1. Read-Through Cache HIT check in QorKV Hot RAM
+                // 1. Read-Through Cache HIT check in QorKV Hot RAM (single-syscall wire-frame flush)
                 if let Ok(Some(cached_bytes)) = engine.get(tenant_id, &cache_key) {
-                    if let Some(pkts) = decode_cached_packets(&cached_bytes) {
-                        for pkt in &pkts {
-                            write_packet(&mut client, pkt).await?;
-                        }
-                        client.flush().await?;
+                    if !cached_bytes.is_empty() {
+                        client.write_all(&cached_bytes).await?;
                         metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
                         continue;
                     }
@@ -515,11 +509,8 @@ async fn handle_mysql_connection(
                             Duration::from_millis(cfg.singleflight_wait_ms.clamp(50, 10_000));
                         if SingleflightGroup::wait_follower(notify, wait).await {
                             if let Ok(Some(cached_bytes)) = engine.get(tenant_id, &cache_key) {
-                                if let Some(pkts) = decode_cached_packets(&cached_bytes) {
-                                    for pkt in &pkts {
-                                        write_packet(&mut client, pkt).await?;
-                                    }
-                                    client.flush().await?;
+                                if !cached_bytes.is_empty() {
+                                    client.write_all(&cached_bytes).await?;
                                     metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
                                     metrics.stampede_coalesced.fetch_add(1, Ordering::Relaxed);
                                     continue;
@@ -555,7 +546,7 @@ async fn handle_mysql_connection(
                 }
 
                 if let Some(captured) = outcome.captured_packets {
-                    let encoded = encode_cached_packets(&captured);
+                    let encoded = encode_wire_frames(&captured);
                     let ttl_secs = eff_cfg.effective_ttl_secs(&tables);
                     let ttl_ms = Some(ttl_secs.saturating_mul(1000));
                     if engine
