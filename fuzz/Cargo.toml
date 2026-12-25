@@ -1,0 +1,22 @@
+[package]
+name = "qorkv-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+bytes = "1"
+libfuzzer-sys = "0.4"
+qorkv-proto = { path = "../crates/qorkv-proto" }
+
+[[bin]]
+name = "resp_parser"
+path = "fuzz_targets/resp_parser.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]
