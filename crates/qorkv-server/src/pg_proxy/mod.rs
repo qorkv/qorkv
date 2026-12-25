@@ -20,9 +20,8 @@ use crate::singleflight::{FlightRole, SingleflightGroup};
 use config::PgListenerConfig;
 use metrics::{PgProxyMetrics, PgProxyMetricsRegistry};
 use packet::{
-    decode_cached_pg_messages, encode_cached_pg_messages, parse_frontend_bind,
-    parse_frontend_execute, parse_frontend_parse, read_pg_message, read_startup_packet,
-    write_pg_message, write_startup_packet, PgMessage,
+    encode_pg_wire_frames, parse_frontend_bind, parse_frontend_execute, parse_frontend_parse,
+    read_pg_message, read_startup_packet, write_pg_message, write_startup_packet, PgMessage,
 };
 use qorkv_core::engine::QorkvEngine;
 use qorkv_core::security::TenantId;
@@ -226,11 +225,8 @@ async fn handle_pg_connection(
                     let cache_key = pg_query_cache_key(&cache_ns, &normalized_sql);
 
                     if let Ok(Some(cached)) = engine.get(tenant_id, &cache_key) {
-                        if let Some(msgs) = decode_cached_pg_messages(&cached) {
-                            for m in &msgs {
-                                write_pg_message(&mut client, m).await?;
-                            }
-                            client.flush().await?;
+                        if !cached.is_empty() {
+                            client.write_all(&cached).await?;
                             metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
                             continue;
                         }
@@ -243,11 +239,8 @@ async fn handle_pg_connection(
                                 Duration::from_millis(cfg.singleflight_wait_ms.clamp(50, 10_000));
                             if SingleflightGroup::wait_follower(notify, wait).await {
                                 if let Ok(Some(cached)) = engine.get(tenant_id, &cache_key) {
-                                    if let Some(msgs) = decode_cached_pg_messages(&cached) {
-                                        for m in &msgs {
-                                            write_pg_message(&mut client, m).await?;
-                                        }
-                                        client.flush().await?;
+                                    if !cached.is_empty() {
+                                        client.write_all(&cached).await?;
                                         metrics.cache_hits.fetch_add(1, Ordering::Relaxed);
                                         metrics.stampede_coalesced.fetch_add(1, Ordering::Relaxed);
                                         continue;
@@ -281,7 +274,7 @@ async fn handle_pg_connection(
                     in_transaction = outcome.in_transaction;
 
                     if let Some(captured) = outcome.captured {
-                        let encoded = encode_cached_pg_messages(&captured);
+                        let encoded = encode_pg_wire_frames(&captured);
                         let ttl_secs = cfg.effective_ttl_secs(&tables);
                         let ttl_ms = Some(ttl_secs.saturating_mul(1000));
                         if engine
