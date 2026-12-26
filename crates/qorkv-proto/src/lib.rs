@@ -461,6 +461,55 @@ pub enum Command {
     QorHotKeys {
         top_n: usize,
     },
+    HExpire {
+        key: String,
+        ttl_secs: u64,
+        fields: Vec<String>,
+    },
+    HTtl {
+        key: String,
+        fields: Vec<String>,
+    },
+    HSetEx {
+        key: String,
+        ttl_secs: u64,
+        pairs: Vec<(String, Vec<u8>)>,
+    },
+    HGetEx {
+        key: String,
+        ttl_secs: Option<u64>,
+        persist: bool,
+        fields: Vec<String>,
+    },
+    HGetDel {
+        key: String,
+        fields: Vec<String>,
+    },
+    MemoryUsage {
+        key: String,
+    },
+    SlowLogGet {
+        count: usize,
+    },
+    SlowLogLen,
+    SlowLogReset,
+    QorLockAcquire {
+        resource: String,
+        owner: String,
+        ttl_ms: u64,
+    },
+    QorLockRenew {
+        resource: String,
+        owner: String,
+        ttl_ms: u64,
+    },
+    QorLockRelease {
+        resource: String,
+        owner: String,
+    },
+    QorLockInfo {
+        resource: String,
+    },
     LPush {
         key: String,
         values: Vec<Vec<u8>>,

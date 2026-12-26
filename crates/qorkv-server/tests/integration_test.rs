@@ -1004,3 +1004,153 @@ async fn v212_security_modes_fast_single_and_acl() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn v213_hash_field_ttl_fencing_locks_memory_usage_slowlog() {
+    let dir = std::env::temp_dir().join(format!("qorkv_v213_ops_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let engine = Arc::new(
+        QorkvEngine::new(EngineConfig {
+            shards: 8,
+            disk_dir: dir.clone(),
+            enable_wal: false,
+            tenants: vec![TenantConfig {
+                id: 1,
+                name: "shop".to_string(),
+                token: "tok-shop".to_string(),
+                ram_limit_bytes: 8 * 1024 * 1024,
+                disk_limit_bytes: 16 * 1024 * 1024,
+                max_qps: 50_000,
+                encrypt_at_rest: false,
+                encryption_key_hex: None,
+                users: vec![],
+            }],
+        })
+        .unwrap(),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(qorkv_server::serve_resp_listener(
+        Arc::clone(&engine),
+        listener,
+    ));
+
+    let mut cli = TcpStream::connect(addr).await.unwrap();
+    let mut buf = [0u8; 4096];
+
+    cli.write_all(&resp_cmd(&["AUTH", "shop", "tok-shop"]))
+        .await
+        .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"+OK\r\n");
+
+    // 1. Redis 8 / Valkey 9 Hash Field Expiration: HSETEX, HTTL, HGETEX, HGETDEL
+    cli.write_all(&resp_cmd(&[
+        "HSETEX",
+        "user:42:sec",
+        "EX",
+        "120",
+        "otp",
+        "987654",
+        "session",
+        "sess_abc",
+    ]))
+    .await
+    .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b":2\r\n");
+
+    cli.write_all(&resp_cmd(&[
+        "HTTL",
+        "user:42:sec",
+        "FIELDS",
+        "2",
+        "otp",
+        "missing",
+    ]))
+    .await
+    .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    let httl = String::from_utf8_lossy(&buf[..n]);
+    assert!(httl.starts_with("*2\r\n:") && httl.contains(":-2\r\n"));
+
+    // One-time atomic OTP consumption via HGETDEL
+    cli.write_all(&resp_cmd(&["HGETDEL", "user:42:sec", "FIELDS", "1", "otp"]))
+        .await
+        .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"*1\r\n$6\r\n987654\r\n");
+
+    cli.write_all(&resp_cmd(&["HGET", "user:42:sec", "otp"]))
+        .await
+        .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"$-1\r\n");
+
+    // 2. MEMORY USAGE
+    cli.write_all(&resp_cmd(&["MEMORY", "USAGE", "user:42:sec"]))
+        .await
+        .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    let mem = String::from_utf8_lossy(&buf[..n]);
+    assert!(mem.starts_with(':') && mem != ":0\r\n");
+
+    // 3. Zero-Lua Fencing Token Distributed Lock
+    cli.write_all(&resp_cmd(&[
+        "QOR.LOCK.ACQUIRE",
+        "sku:100",
+        "worker-1",
+        "5000",
+    ]))
+    .await
+    .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"*3\r\n:1\r\n:1\r\n:5000\r\n");
+
+    // Contending worker-2 fails to steal active lock
+    cli.write_all(&resp_cmd(&[
+        "QOR.LOCK.ACQUIRE",
+        "sku:100",
+        "worker-2",
+        "5000",
+    ]))
+    .await
+    .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    assert!(String::from_utf8_lossy(&buf[..n]).starts_with("*3\r\n:0\r\n:0\r\n"));
+
+    // Worker-2 cannot release worker-1's lock; worker-1 succeeds
+    cli.write_all(&resp_cmd(&["QOR.LOCK.RELEASE", "sku:100", "worker-2"]))
+        .await
+        .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b":0\r\n");
+
+    cli.write_all(&resp_cmd(&["QOR.LOCK.RELEASE", "sku:100", "worker-1"]))
+        .await
+        .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b":1\r\n");
+
+    // 4. SLOWLOG LEN / GET / RESET
+    engine.slowlog_record(qorkv_core::security::TenantId(1), 25_000, "QOR.QUERY heavy");
+    cli.write_all(&resp_cmd(&["SLOWLOG", "LEN"])).await.unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b":1\r\n");
+
+    cli.write_all(&resp_cmd(&["SLOWLOG", "GET", "5"]))
+        .await
+        .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    assert!(String::from_utf8_lossy(&buf[..n]).contains("QOR.QUERY heavy"));
+
+    cli.write_all(&resp_cmd(&["SLOWLOG", "RESET"]))
+        .await
+        .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"+OK\r\n");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

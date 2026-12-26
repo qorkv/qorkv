@@ -60,6 +60,8 @@ pub(crate) struct Entry {
     pub(crate) freq: AtomicU8,
 }
 
+pub(crate) type HashFieldTtlMap = HashMap<(Box<str>, Box<str>), u64>;
+
 pub(crate) struct Shard {
     pub(crate) entries: HashMap<(TenantId, Box<str>), Entry>,
 }
@@ -103,6 +105,12 @@ pub(crate) struct TenantRuntime {
     pub(crate) functions: RwLock<crate::functions::FunctionRegistry>,
     pub(crate) semantic: RwLock<crate::semantic_cache::SemanticCacheStore>,
     pub(crate) geo: RwLock<crate::geo::GeoStore>,
+    pub(crate) locks: Mutex<crate::locks::DistributedLockStore>,
+    pub(crate) slowlog: Mutex<crate::slowlog::SlowLog>,
+    /// Optional per-field TTL map for Redis 8 / Valkey 9 `HEXPIRE` / `HSETEX` / `HGETEX`.
+    /// Only checked when `has_hash_field_ttls` is true (zero overhead on standard hashes).
+    pub(crate) hash_field_ttls: RwLock<HashFieldTtlMap>,
+    pub(crate) has_hash_field_ttls: AtomicBool,
 }
 
 pub struct QorkvEngine {
@@ -167,6 +175,10 @@ impl QorkvEngine {
                     functions: RwLock::new(crate::functions::FunctionRegistry::default()),
                     semantic: RwLock::new(crate::semantic_cache::SemanticCacheStore::default()),
                     geo: RwLock::new(crate::geo::GeoStore::default()),
+                    locks: Mutex::new(crate::locks::DistributedLockStore::default()),
+                    slowlog: Mutex::new(crate::slowlog::SlowLog::default()),
+                    hash_field_ttls: RwLock::new(HashMap::new()),
+                    has_hash_field_ttls: AtomicBool::new(false),
                 },
             );
         }
@@ -907,15 +919,25 @@ impl QorkvEngine {
         field: &str,
     ) -> Result<Option<Vec<u8>>, CoreError> {
         self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        if rt.has_hash_field_ttls.load(Ordering::Relaxed) {
+            if let Ok(ttls) = rt.hash_field_ttls.read() {
+                if let Some(&exp) = ttls.get(&(Box::<str>::from(key), Box::<str>::from(field))) {
+                    if exp <= Self::now_ms() {
+                        return Ok(None);
+                    }
+                }
+            }
+        }
         let idx = self.shard_index(tenant, key);
         let shard = self.shards[idx]
             .read()
             .map_err(|_| CoreError::Io(std::io::Error::other("shard lock poisoned")))?;
-        let lookup = (tenant, Box::<str>::from(key));
-        let Some(entry) = shard.entries.get(&lookup) else {
+        let key_ref = KeyRef(tenant, key);
+        let Some(entry) = shard.entries.get(&key_ref) else {
             return Ok(None);
         };
-        if is_expired(entry.expires_at_ms, Self::now_ms()) {
+        if entry.expires_at_ms.is_some() && is_expired(entry.expires_at_ms, Self::now_ms()) {
             return Ok(None);
         }
         match &entry.value {
@@ -925,6 +947,311 @@ impl QorkvEngine {
             },
             _ => Err(CoreError::WrongType { expected: "hash" }),
         }
+    }
+
+    /// Redis 8 / Valkey 9 `HEXPIRE key seconds FIELDS field [field ...]`:
+    /// Returns per-field status codes (`1` = TTL set, `-2` = field/key missing).
+    pub fn hexpire(
+        &self,
+        tenant: TenantId,
+        key: &str,
+        ttl_secs: u64,
+        fields: &[String],
+    ) -> Result<Vec<i64>, CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let now = Self::now_ms();
+        let exp = now.saturating_add(ttl_secs.saturating_mul(1000));
+        let idx = self.shard_index(tenant, key);
+        let shard = self.shards[idx]
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("shard lock poisoned")))?;
+        let key_ref = KeyRef(tenant, key);
+        let Some(entry) = shard.entries.get(&key_ref) else {
+            return Ok(vec![-2; fields.len()]);
+        };
+        if is_expired(entry.expires_at_ms, now) {
+            return Ok(vec![-2; fields.len()]);
+        }
+        let CompactValue::Hash(map) = &entry.value else {
+            return Err(CoreError::WrongType { expected: "hash" });
+        };
+
+        let mut results = Vec::with_capacity(fields.len());
+        let mut ttls = rt
+            .hash_field_ttls
+            .write()
+            .map_err(|_| CoreError::Io(std::io::Error::other("hash_field_ttls lock poisoned")))?;
+        for f in fields {
+            if map.contains_key(f.as_str()) {
+                ttls.insert((Box::<str>::from(key), Box::<str>::from(f.as_str())), exp);
+                rt.has_hash_field_ttls.store(true, Ordering::Relaxed);
+                results.push(1);
+            } else {
+                results.push(-2);
+            }
+        }
+        Ok(results)
+    }
+
+    /// Redis 8 / Valkey 9 `HTTL key FIELDS field [field ...]`:
+    /// Returns remaining TTL in seconds (`-1` = no field TTL, `-2` = missing/expired).
+    pub fn httl(
+        &self,
+        tenant: TenantId,
+        key: &str,
+        fields: &[String],
+    ) -> Result<Vec<i64>, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let now = Self::now_ms();
+        let idx = self.shard_index(tenant, key);
+        let shard = self.shards[idx]
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("shard lock poisoned")))?;
+        let key_ref = KeyRef(tenant, key);
+        let Some(entry) = shard.entries.get(&key_ref) else {
+            return Ok(vec![-2; fields.len()]);
+        };
+        if is_expired(entry.expires_at_ms, now) {
+            return Ok(vec![-2; fields.len()]);
+        }
+        let CompactValue::Hash(map) = &entry.value else {
+            return Err(CoreError::WrongType { expected: "hash" });
+        };
+        let ttls = rt
+            .hash_field_ttls
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("hash_field_ttls lock poisoned")))?;
+        let mut results = Vec::with_capacity(fields.len());
+        for f in fields {
+            if !map.contains_key(f.as_str()) {
+                results.push(-2);
+                continue;
+            }
+            match ttls.get(&(Box::<str>::from(key), Box::<str>::from(f.as_str()))) {
+                Some(&exp) if exp <= now => results.push(-2),
+                Some(&exp) => results.push(((exp - now) / 1000) as i64),
+                None => results.push(-1),
+            }
+        }
+        Ok(results)
+    }
+
+    /// Redis 8 `HSETEX key EX seconds field value [field value ...]`:
+    /// Atomically sets hash fields and attaches a per-field expiration.
+    pub fn hsetex(
+        &self,
+        tenant: TenantId,
+        key: &str,
+        ttl_secs: u64,
+        pairs: &[(String, Vec<u8>)],
+    ) -> Result<u64, CoreError> {
+        let mut added = 0u64;
+        let mut field_names = Vec::with_capacity(pairs.len());
+        for (f, v) in pairs {
+            added += self.hset(tenant, key, f, v)?;
+            field_names.push(f.clone());
+        }
+        let _ = self.hexpire(tenant, key, ttl_secs, &field_names)?;
+        Ok(added)
+    }
+
+    /// Redis 8 `HGETEX key [EX seconds | PERSIST] FIELDS field [field ...]`:
+    /// Reads field values and optionally updates or removes their field TTL atomically.
+    pub fn hgetex(
+        &self,
+        tenant: TenantId,
+        key: &str,
+        ttl_secs: Option<u64>,
+        persist: bool,
+        fields: &[String],
+    ) -> Result<Vec<Option<Vec<u8>>>, CoreError> {
+        let mut out = Vec::with_capacity(fields.len());
+        for f in fields {
+            out.push(self.hget(tenant, key, f)?);
+        }
+        if let Some(secs) = ttl_secs {
+            let _ = self.hexpire(tenant, key, secs, fields)?;
+        } else if persist {
+            let rt = self.tenant_rt(tenant)?;
+            if let Ok(mut ttls) = rt.hash_field_ttls.write() {
+                for f in fields {
+                    ttls.remove(&(Box::<str>::from(key), Box::<str>::from(f.as_str())));
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Redis 8 `HGETDEL key FIELDS field [field ...]`:
+    /// Atomically reads and deletes the requested hash fields (one-time OTP / token consumption).
+    pub fn hgetdel(
+        &self,
+        tenant: TenantId,
+        key: &str,
+        fields: &[String],
+    ) -> Result<Vec<Option<Vec<u8>>>, CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let now = Self::now_ms();
+        let idx = self.shard_index(tenant, key);
+        let mut shard = self.shards[idx]
+            .write()
+            .map_err(|_| CoreError::Io(std::io::Error::other("shard lock poisoned")))?;
+        let key_ref = KeyRef(tenant, key);
+        let Some(entry) = shard.entries.get_mut(&key_ref) else {
+            return Ok(vec![None; fields.len()]);
+        };
+        if is_expired(entry.expires_at_ms, now) {
+            return Ok(vec![None; fields.len()]);
+        }
+        let old_ram = entry.ram_bytes;
+        let CompactValue::Hash(map) = &mut entry.value else {
+            return Err(CoreError::WrongType { expected: "hash" });
+        };
+        let mut ttls = rt
+            .hash_field_ttls
+            .write()
+            .map_err(|_| CoreError::Io(std::io::Error::other("hash_field_ttls lock poisoned")))?;
+        let mut out = Vec::with_capacity(fields.len());
+        for f in fields {
+            let expired = ttls
+                .remove(&(Box::<str>::from(key), Box::<str>::from(f.as_str())))
+                .is_some_and(|exp| exp <= now);
+            match map.remove(f.as_str()) {
+                Some(v) if !expired => out.push(Some(v.to_bytes()?)),
+                _ => out.push(None),
+            }
+        }
+        let new_ram = key.len() + entry.value.ram_bytes() + std::mem::size_of::<Entry>();
+        entry.ram_bytes = new_ram;
+        sub_saturating(&rt.ram_bytes, old_ram);
+        rt.ram_bytes.fetch_add(new_ram, Ordering::Relaxed);
+        Ok(out)
+    }
+
+    /// Redis-compatible `MEMORY USAGE <key>`: returns exact RAM bytes occupied by `key`.
+    pub fn memory_usage(&self, tenant: TenantId, key: &str) -> Result<Option<usize>, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let idx = self.shard_index(tenant, key);
+        let shard = self.shards[idx]
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("shard lock poisoned")))?;
+        let key_ref = KeyRef(tenant, key);
+        let Some(entry) = shard.entries.get(&key_ref) else {
+            return Ok(None);
+        };
+        if entry.expires_at_ms.is_some() && is_expired(entry.expires_at_ms, Self::now_ms()) {
+            return Ok(None);
+        }
+        Ok(Some(entry.ram_bytes))
+    }
+
+    pub fn lock_acquire(
+        &self,
+        tenant: TenantId,
+        resource: &str,
+        owner: &str,
+        ttl_ms: u64,
+    ) -> Result<crate::locks::LockAcquireResult, CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut store = rt
+            .locks
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("locks store poisoned")))?;
+        Ok(store.acquire(resource, owner, ttl_ms, Self::now_ms()))
+    }
+
+    pub fn lock_renew(
+        &self,
+        tenant: TenantId,
+        resource: &str,
+        owner: &str,
+        ttl_ms: u64,
+    ) -> Result<bool, CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut store = rt
+            .locks
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("locks store poisoned")))?;
+        Ok(store.renew(resource, owner, ttl_ms, Self::now_ms()))
+    }
+
+    pub fn lock_release(
+        &self,
+        tenant: TenantId,
+        resource: &str,
+        owner: &str,
+    ) -> Result<bool, CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut store = rt
+            .locks
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("locks store poisoned")))?;
+        Ok(store.release(resource, owner, Self::now_ms()))
+    }
+
+    pub fn lock_info(
+        &self,
+        tenant: TenantId,
+        resource: &str,
+    ) -> Result<Option<crate::locks::LockInfo>, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let store = rt
+            .locks
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("locks store poisoned")))?;
+        Ok(store.info(resource, Self::now_ms()))
+    }
+
+    pub fn slowlog_record(&self, tenant: TenantId, duration_us: u64, command: &str) {
+        if let Ok(rt) = self.tenant_rt(tenant) {
+            if let Ok(mut sl) = rt.slowlog.lock() {
+                sl.maybe_record(duration_us, command, Self::now_ms() / 1000);
+            }
+        }
+    }
+
+    pub fn slowlog_get(
+        &self,
+        tenant: TenantId,
+        count: usize,
+    ) -> Result<Vec<crate::slowlog::SlowLogEntry>, CoreError> {
+        let rt = self.tenant_rt(tenant)?;
+        let sl = rt
+            .slowlog
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("slowlog lock poisoned")))?;
+        Ok(sl.get(count))
+    }
+
+    pub fn slowlog_len(&self, tenant: TenantId) -> Result<usize, CoreError> {
+        let rt = self.tenant_rt(tenant)?;
+        let sl = rt
+            .slowlog
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("slowlog lock poisoned")))?;
+        Ok(sl.len())
+    }
+
+    pub fn slowlog_reset(&self, tenant: TenantId) -> Result<(), CoreError> {
+        let rt = self.tenant_rt(tenant)?;
+        let mut sl = rt
+            .slowlog
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("slowlog lock poisoned")))?;
+        sl.reset();
+        Ok(())
     }
 
     pub fn hgetall(

@@ -1750,6 +1750,248 @@ fn parse_args(args: Vec<Vec<u8>>) -> Result<Command, ProtoError> {
                 value_json: args[3].clone(),
             })
         }
+        "HEXPIRE" => {
+            // HEXPIRE key seconds FIELDS numfields field [field ...]  OR  HEXPIRE key seconds FIELDS field [field ...]
+            if args.len() < 5 {
+                return Err(ProtoError::WrongArity("HEXPIRE".to_string()));
+            }
+            let key = as_str(&args[1])?;
+            let ttl_secs = as_str(&args[2])?
+                .parse::<u64>()
+                .map_err(|_| ProtoError::Malformed("invalid HEXPIRE seconds".to_string()))?;
+            let mut idx = 3;
+            if idx < args.len() && as_str(&args[idx])?.eq_ignore_ascii_case("FIELDS") {
+                idx += 1;
+            }
+            // Optional Redis-standard numfields count token
+            if idx + 1 < args.len() {
+                if let Ok(n) = as_str(&args[idx])?.parse::<usize>() {
+                    if n == args.len() - idx - 1 {
+                        idx += 1;
+                    }
+                }
+            }
+            let mut fields = Vec::new();
+            for a in &args[idx..] {
+                fields.push(as_str(a)?);
+            }
+            if fields.is_empty() {
+                return Err(ProtoError::WrongArity("HEXPIRE".to_string()));
+            }
+            Ok(Command::HExpire {
+                key,
+                ttl_secs,
+                fields,
+            })
+        }
+        "HTTL" => {
+            // HTTL key FIELDS [numfields] field [field ...]
+            if args.len() < 4 {
+                return Err(ProtoError::WrongArity("HTTL".to_string()));
+            }
+            let key = as_str(&args[1])?;
+            let mut idx = 2;
+            if idx < args.len() && as_str(&args[idx])?.eq_ignore_ascii_case("FIELDS") {
+                idx += 1;
+            }
+            if idx + 1 < args.len() {
+                if let Ok(n) = as_str(&args[idx])?.parse::<usize>() {
+                    if n == args.len() - idx - 1 {
+                        idx += 1;
+                    }
+                }
+            }
+            let mut fields = Vec::new();
+            for a in &args[idx..] {
+                fields.push(as_str(a)?);
+            }
+            if fields.is_empty() {
+                return Err(ProtoError::WrongArity("HTTL".to_string()));
+            }
+            Ok(Command::HTtl { key, fields })
+        }
+        "HSETEX" => {
+            // HSETEX key EX seconds [FIELDS numfields] field value [field value ...]
+            if args.len() < 6 {
+                return Err(ProtoError::WrongArity("HSETEX".to_string()));
+            }
+            let key = as_str(&args[1])?;
+            if !as_str(&args[2])?.eq_ignore_ascii_case("EX") {
+                return Err(ProtoError::Malformed(
+                    "HSETEX requires EX <seconds>".to_string(),
+                ));
+            }
+            let ttl_secs = as_str(&args[3])?
+                .parse::<u64>()
+                .map_err(|_| ProtoError::Malformed("invalid HSETEX seconds".to_string()))?;
+            let mut idx = 4;
+            if idx < args.len() && as_str(&args[idx])?.eq_ignore_ascii_case("FIELDS") {
+                idx += 1;
+                if idx < args.len() && as_str(&args[idx])?.parse::<usize>().is_ok() {
+                    idx += 1;
+                }
+            }
+            let rem = args.len().saturating_sub(idx);
+            if rem < 2 || !rem.is_multiple_of(2) {
+                return Err(ProtoError::WrongArity("HSETEX".to_string()));
+            }
+            let mut pairs = Vec::with_capacity(rem / 2);
+            while idx + 1 < args.len() {
+                pairs.push((as_str(&args[idx])?, args[idx + 1].clone()));
+                idx += 2;
+            }
+            Ok(Command::HSetEx {
+                key,
+                ttl_secs,
+                pairs,
+            })
+        }
+        "HGETEX" => {
+            // HGETEX key [EX seconds | PERSIST] FIELDS [numfields] field [field ...]
+            if args.len() < 4 {
+                return Err(ProtoError::WrongArity("HGETEX".to_string()));
+            }
+            let key = as_str(&args[1])?;
+            let mut idx = 2;
+            let mut ttl_secs = None;
+            let mut persist = false;
+            while idx < args.len() {
+                let tok = as_str(&args[idx])?;
+                if tok.eq_ignore_ascii_case("EX") && idx + 1 < args.len() {
+                    ttl_secs = Some(as_str(&args[idx + 1])?.parse::<u64>().map_err(|_| {
+                        ProtoError::Malformed("invalid HGETEX EX seconds".to_string())
+                    })?);
+                    idx += 2;
+                } else if tok.eq_ignore_ascii_case("PERSIST") {
+                    persist = true;
+                    idx += 1;
+                } else if tok.eq_ignore_ascii_case("FIELDS") {
+                    idx += 1;
+                    break;
+                } else {
+                    break;
+                }
+            }
+            if idx + 1 < args.len() {
+                if let Ok(n) = as_str(&args[idx])?.parse::<usize>() {
+                    if n == args.len() - idx - 1 {
+                        idx += 1;
+                    }
+                }
+            }
+            let mut fields = Vec::new();
+            for a in &args[idx..] {
+                fields.push(as_str(a)?);
+            }
+            if fields.is_empty() {
+                return Err(ProtoError::WrongArity("HGETEX".to_string()));
+            }
+            Ok(Command::HGetEx {
+                key,
+                ttl_secs,
+                persist,
+                fields,
+            })
+        }
+        "HGETDEL" => {
+            // HGETDEL key FIELDS [numfields] field [field ...]
+            if args.len() < 4 {
+                return Err(ProtoError::WrongArity("HGETDEL".to_string()));
+            }
+            let key = as_str(&args[1])?;
+            let mut idx = 2;
+            if idx < args.len() && as_str(&args[idx])?.eq_ignore_ascii_case("FIELDS") {
+                idx += 1;
+            }
+            if idx + 1 < args.len() {
+                if let Ok(n) = as_str(&args[idx])?.parse::<usize>() {
+                    if n == args.len() - idx - 1 {
+                        idx += 1;
+                    }
+                }
+            }
+            let mut fields = Vec::new();
+            for a in &args[idx..] {
+                fields.push(as_str(a)?);
+            }
+            if fields.is_empty() {
+                return Err(ProtoError::WrongArity("HGETDEL".to_string()));
+            }
+            Ok(Command::HGetDel { key, fields })
+        }
+        "MEMORY" => {
+            if args.len() >= 3 && as_str(&args[1])?.eq_ignore_ascii_case("USAGE") {
+                Ok(Command::MemoryUsage {
+                    key: as_str(&args[2])?,
+                })
+            } else {
+                Err(ProtoError::WrongArity("MEMORY USAGE".to_string()))
+            }
+        }
+        "SLOWLOG" => {
+            if args.len() < 2 {
+                return Err(ProtoError::WrongArity("SLOWLOG".to_string()));
+            }
+            let sub = as_str(&args[1])?.to_ascii_uppercase();
+            match sub.as_str() {
+                "GET" => {
+                    let count = if args.len() >= 3 {
+                        as_str(&args[2])?.parse::<usize>().unwrap_or(10)
+                    } else {
+                        10
+                    };
+                    Ok(Command::SlowLogGet { count })
+                }
+                "LEN" => Ok(Command::SlowLogLen),
+                "RESET" => Ok(Command::SlowLogReset),
+                _ => Err(ProtoError::Malformed(format!(
+                    "unknown SLOWLOG subcommand: {sub}"
+                ))),
+            }
+        }
+        "QOR.LOCK.ACQUIRE" => {
+            if args.len() != 4 {
+                return Err(ProtoError::WrongArity("QOR.LOCK.ACQUIRE".to_string()));
+            }
+            let ttl_ms = as_str(&args[3])?
+                .parse::<u64>()
+                .map_err(|_| ProtoError::Malformed("invalid lock ttl_ms".to_string()))?;
+            Ok(Command::QorLockAcquire {
+                resource: as_str(&args[1])?,
+                owner: as_str(&args[2])?,
+                ttl_ms,
+            })
+        }
+        "QOR.LOCK.RENEW" => {
+            if args.len() != 4 {
+                return Err(ProtoError::WrongArity("QOR.LOCK.RENEW".to_string()));
+            }
+            let ttl_ms = as_str(&args[3])?
+                .parse::<u64>()
+                .map_err(|_| ProtoError::Malformed("invalid lock ttl_ms".to_string()))?;
+            Ok(Command::QorLockRenew {
+                resource: as_str(&args[1])?,
+                owner: as_str(&args[2])?,
+                ttl_ms,
+            })
+        }
+        "QOR.LOCK.RELEASE" => {
+            if args.len() != 3 {
+                return Err(ProtoError::WrongArity("QOR.LOCK.RELEASE".to_string()));
+            }
+            Ok(Command::QorLockRelease {
+                resource: as_str(&args[1])?,
+                owner: as_str(&args[2])?,
+            })
+        }
+        "QOR.LOCK.INFO" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("QOR.LOCK.INFO".to_string()));
+            }
+            Ok(Command::QorLockInfo {
+                resource: as_str(&args[1])?,
+            })
+        }
         "JSON.GET" => {
             if args.len() < 2 || args.len() > 3 {
                 return Err(ProtoError::WrongArity("JSON.GET".to_string()));
