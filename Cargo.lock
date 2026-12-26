@@ -624,6 +624,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "qorkv-ingest"
+version = "2.10.0"
+dependencies = [
+ "clap",
+ "serde",
+ "serde-saphyr",
+ "serde_json",
+ "sha2",
+ "toml",
+]
+
+[[package]]
 name = "qorkv-proto"
 version = "2.10.0"
 dependencies = [
