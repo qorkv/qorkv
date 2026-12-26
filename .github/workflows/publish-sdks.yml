@@ -73,6 +73,10 @@ jobs:
         uses: hynek/build-and-inspect-python-package@d44ca7d91762de7a7d5436ddae667c6da6d1c3df # v2
         with:
           path: clients/python
+      - name: Stage built Python distributions into workspace dist/
+        run: |
+          mkdir -p dist
+          cp /tmp/baipp/dist/* dist/
       - name: Publish to PyPI
         if: env.PYPI_TOKEN != ''
         env:
@@ -81,6 +85,7 @@ jobs:
         with:
           password: ${{ secrets.PYPI_API_TOKEN }}
           skip-existing: true
+          attestations: false
 
   publish-npm:
     name: Publish Node/TS SDK (npm)
