@@ -1,0 +1,26 @@
+# Meta (Facebook / Instagram Commerce) Catalog XML Feed Profile
+feed_id: meta_catalog
+format: xml
+pool: xml_catalog_import
+worker_lane: meta_catalog_lane
+item_tag: entry
+batch_size: 100
+default_currency: USD
+detect_missing_skus: true
+delta_hash_ttl_secs: 604800
+
+anomaly_guard:
+  min_allowed_price: 0.50
+  max_price_drop_pct: 55.0
+
+fields:
+  sku: ["g:id", "id"]
+  title: ["g:title", "title"]
+  price: ["g:price", "price"]
+  sale_price: ["g:sale_price", "sale_price"]
+  availability: ["g:availability", "availability"]
+  brand: ["g:brand", "brand"]
+  category: ["g:google_product_category", "g:product_type"]
+  barcode: ["g:gtin", "gtin"]
+  image: ["g:image_link", "g:additional_image_link", "image_link"]
+  url: ["g:link", "link"]

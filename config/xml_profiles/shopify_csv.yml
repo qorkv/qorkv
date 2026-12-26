@@ -1,0 +1,26 @@
+# Shopify Standard Product CSV Import/Export Profile
+feed_id: shopify_csv
+format: csv
+csv_delimiter: ","
+pool: xml_catalog_import
+worker_lane: shopify_lane
+batch_size: 100
+price_multiplier: 1.0
+default_currency: USD
+detect_missing_skus: true
+delta_hash_ttl_secs: 604800
+
+anomaly_guard:
+  min_allowed_price: 0.50
+  max_price_drop_pct: 50.0
+
+fields:
+  sku: ["variant sku", "handle"]
+  title: ["title"]
+  price: ["variant price"]
+  sale_price: ["variant compare at price"]
+  stock: ["variant inventory qty"]
+  category: ["product category", "type"]
+  brand: ["vendor"]
+  barcode: ["variant barcode"]
+  image: ["image src", "variant image"]
