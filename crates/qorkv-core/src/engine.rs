@@ -18,6 +18,9 @@ use crate::ttl_buckets::TtlBucketIndex;
 use crate::value::CompactValue;
 use crate::vector::VectorStore;
 use crate::wal::{WalOp, WriteAheadLog};
+use crate::work_stealing::{
+    StealOutcome, WorkStealingPool, WorkStealingQueueStore, WorkStealingStats,
+};
 use crate::CoreError;
 use hashbrown::HashMap;
 use std::hash::{BuildHasher, Hash, Hasher};
@@ -81,6 +84,7 @@ pub(crate) struct TenantRuntime {
     pub(crate) search: RwLock<SearchStore>,
     pub(crate) rate_limiter: Mutex<SlidingWindowRateLimiter>,
     pub(crate) queues: Mutex<JobQueueStore>,
+    pub(crate) ws_queues: Mutex<WorkStealingQueueStore>,
     pub(crate) streams: Mutex<StreamStore>,
     pub(crate) topics: Mutex<TopicStore>,
     pub(crate) timeseries: Mutex<TimeSeriesStore>,
@@ -143,6 +147,7 @@ impl QorkvEngine {
                     search: RwLock::new(SearchStore::default()),
                     rate_limiter: Mutex::new(SlidingWindowRateLimiter::default()),
                     queues: Mutex::new(JobQueueStore::default()),
+                    ws_queues: Mutex::new(WorkStealingQueueStore::default()),
                     streams: Mutex::new(StreamStore::default()),
                     topics: Mutex::new(TopicStore::default()),
                     timeseries: Mutex::new(TimeSeriesStore::default()),
@@ -986,6 +991,96 @@ impl QorkvEngine {
         }
 
         Ok(removed)
+    }
+
+    pub fn queue_wpush(
+        &self,
+        tenant: TenantId,
+        pool: &str,
+        worker_lane: &str,
+        payload: Vec<u8>,
+    ) -> Result<u64, CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut q = rt
+            .ws_queues
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("ws_queue lock poisoned")))?;
+        q.wpush(pool, worker_lane, payload)
+    }
+
+    pub fn queue_steal(
+        &self,
+        tenant: TenantId,
+        pool: &str,
+        worker_lane: &str,
+        visibility_timeout_ms: u64,
+    ) -> Result<Option<StealOutcome>, CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut q = rt
+            .ws_queues
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("ws_queue lock poisoned")))?;
+        Ok(q.steal(pool, worker_lane, visibility_timeout_ms))
+    }
+
+    pub fn queue_wack(&self, tenant: TenantId, pool: &str, job_id: u64) -> Result<bool, CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut q = rt
+            .ws_queues
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("ws_queue lock poisoned")))?;
+        Ok(q.wack(pool, job_id))
+    }
+
+    pub fn queue_wstats(&self, tenant: TenantId, pool: &str) -> Result<String, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let q = rt
+            .ws_queues
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("ws_queue lock poisoned")))?;
+        Ok(q.wstats_json(pool))
+    }
+
+    /// Scans matching keys across all shards in parallel using the pure-Rust Work-Stealing CPU Pool.
+    /// Dynamically balances skewed shard distributions without a central work queue lock.
+    pub fn scan_prefix_work_stealing(
+        &self,
+        tenant: TenantId,
+        prefix: &str,
+        limit: usize,
+    ) -> Result<(Vec<String>, WorkStealingStats), CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let shard_indices: Vec<usize> = (0..self.shards.len()).collect();
+        let pool = WorkStealingPool::auto();
+        let now = Self::now_ms();
+        let (per_shard, stats) = pool.execute_all(shard_indices, |idx| {
+            let mut matched = Vec::new();
+            if let Ok(shard) = self.shards[idx].read() {
+                for ((tid, key), entry) in shard.entries.iter() {
+                    let expired = entry.expires_at_ms.is_some_and(|exp| exp <= now);
+                    if *tid == tenant && !expired && key.starts_with(prefix) {
+                        matched.push(key.to_string());
+                    }
+                }
+            }
+            matched
+        });
+        let mut out = Vec::new();
+        for mut v in per_shard {
+            out.append(&mut v);
+            if out.len() >= limit {
+                out.truncate(limit);
+                break;
+            }
+        }
+        Ok((out, stats))
     }
 
     pub fn queue_push(

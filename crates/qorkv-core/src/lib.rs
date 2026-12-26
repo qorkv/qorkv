@@ -32,6 +32,7 @@ pub mod ttl_buckets;
 pub mod value;
 pub mod vector;
 pub mod wal;
+pub mod work_stealing;
 
 use thiserror::Error;
 

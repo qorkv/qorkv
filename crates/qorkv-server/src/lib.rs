@@ -1136,6 +1136,56 @@ fn execute_command_with_broker(
                         Err(e) => Reply::Error(format!("ERR {e}")),
                     }
                 }
+                Command::QorQueueWpush {
+                    pool,
+                    worker_lane,
+                    payload,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&pool]) {
+                        return err;
+                    }
+                    match engine.queue_wpush(tid, &pool, &worker_lane, payload) {
+                        Ok(id) => Reply::Integer(id as i64),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorQueueSteal {
+                    pool,
+                    worker_lane,
+                    visibility_timeout_ms,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&pool]) {
+                        return err;
+                    }
+                    match engine.queue_steal(tid, &pool, &worker_lane, visibility_timeout_ms) {
+                        Ok(Some(out)) => Reply::Array(vec![
+                            Reply::Integer(out.job.id as i64),
+                            Reply::Bulk(out.job.payload),
+                            Reply::Simple(if out.stolen { "STOLEN" } else { "LOCAL" }.to_string()),
+                            Reply::Bulk(out.source_lane.into_bytes()),
+                        ]),
+                        Ok(None) => Reply::Nil,
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorQueueWack { pool, job_id } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&pool]) {
+                        return err;
+                    }
+                    match engine.queue_wack(tid, &pool, job_id) {
+                        Ok(ok) => Reply::Integer(if ok { 1 } else { 0 }),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorQueueWstats { pool } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&pool]) {
+                        return err;
+                    }
+                    match engine.queue_wstats(tid, &pool) {
+                        Ok(json) => Reply::Bulk(json.into_bytes()),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
                 Command::QorQueuePush {
                     queue,
                     payload,
@@ -2144,6 +2194,11 @@ fn approx_cmd_bytes(c: &Command) -> usize {
         Command::VecSearch { index, vector, .. } => index.len() + vector.len() + 64,
         Command::Publish { channel, payload } => channel.len() + payload.len() + 64,
         Command::QorQueuePush { queue, payload, .. } => queue.len() + payload.len() + 64,
+        Command::QorQueueWpush {
+            pool,
+            worker_lane,
+            payload,
+        } => pool.len() + worker_lane.len() + payload.len() + 64,
         Command::QorFtAdd { index, id, json } => index.len() + id.len() + json.len() + 64,
         Command::QorFtHybrid {
             index,

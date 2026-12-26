@@ -800,6 +800,53 @@ fn parse_args(args: Vec<Vec<u8>>) -> Result<Command, ProtoError> {
                 payload: args[2].clone(),
             })
         }
+        "QOR.QUEUE.WPUSH" => {
+            if args.len() != 4 {
+                return Err(ProtoError::WrongArity("QOR.QUEUE.WPUSH".to_string()));
+            }
+            Ok(Command::QorQueueWpush {
+                pool: as_str(&args[1])?,
+                worker_lane: as_str(&args[2])?,
+                payload: args[3].clone(),
+            })
+        }
+        "QOR.QUEUE.STEAL" => {
+            if args.len() < 3 || args.len() > 4 {
+                return Err(ProtoError::WrongArity("QOR.QUEUE.STEAL".to_string()));
+            }
+            let visibility_timeout_ms = if args.len() == 4 {
+                as_str(&args[3])?
+                    .parse::<u64>()
+                    .map_err(|_| ProtoError::Malformed("invalid visibility_ms".to_string()))?
+            } else {
+                30_000
+            };
+            Ok(Command::QorQueueSteal {
+                pool: as_str(&args[1])?,
+                worker_lane: as_str(&args[2])?,
+                visibility_timeout_ms,
+            })
+        }
+        "QOR.QUEUE.WACK" => {
+            if args.len() != 3 {
+                return Err(ProtoError::WrongArity("QOR.QUEUE.WACK".to_string()));
+            }
+            let job_id = as_str(&args[2])?
+                .parse::<u64>()
+                .map_err(|_| ProtoError::Malformed("invalid job_id".to_string()))?;
+            Ok(Command::QorQueueWack {
+                pool: as_str(&args[1])?,
+                job_id,
+            })
+        }
+        "QOR.QUEUE.WSTATS" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("QOR.QUEUE.WSTATS".to_string()));
+            }
+            Ok(Command::QorQueueWstats {
+                pool: as_str(&args[1])?,
+            })
+        }
         "QOR.QUEUE.PUSH" => {
             if args.len() < 3 || args.len() > 5 {
                 return Err(ProtoError::WrongArity("QOR.QUEUE.PUSH".to_string()));
