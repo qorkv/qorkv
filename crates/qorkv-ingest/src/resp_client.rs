@@ -1,7 +1,11 @@
 #![forbid(unsafe_code)]
 
-//! Lightweight synchronous TCP RESP client for QorKV delta-hash deduplication
-//! and Work-Stealing queue batch ingestion (`QOR.QUEUE.WPUSH`).
+//! Pipelined TCP RESP client for QorKV:
+//! - Batched 1-RTT pipelined delta-hash & previous-price lookups (`GET` pipeline)
+//! - Batched 1-RTT pipelined hash/price updates (`SET EX` pipeline)
+//! - Work-Stealing queue batch ingestion (`QOR.QUEUE.WPUSH`) + Quarantine lane
+//! - Optional real-time BM25/Facet search index sync (`QOR.FT.ADD`)
+//! - Missing-SKU tombstone diffing & live progress status key (`feed:<id>:status`)
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -15,8 +19,8 @@ impl RespClient {
     pub fn connect(addr: &str, tenant: &str, token: &str) -> Result<Self, String> {
         let stream = TcpStream::connect(addr).map_err(|e| format!("connect {addr} failed: {e}"))?;
         let _ = stream.set_nodelay(true);
-        let _ = stream.set_read_timeout(Some(Duration::from_secs(15)));
-        let _ = stream.set_write_timeout(Some(Duration::from_secs(15)));
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+        let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
         let mut client = Self {
             reader: BufReader::new(stream),
         };
@@ -30,19 +34,44 @@ impl RespClient {
         Ok(client)
     }
 
+    fn encode_cmd(out: &mut Vec<u8>, args: &[&[u8]]) {
+        out.extend_from_slice(format!("*{}\r\n", args.len()).as_bytes());
+        for a in args {
+            out.extend_from_slice(format!("${}\r\n", a.len()).as_bytes());
+            out.extend_from_slice(a);
+            out.extend_from_slice(b"\r\n");
+        }
+    }
+
     pub fn cmd(&mut self, args: &[&[u8]]) -> Result<Vec<u8>, String> {
         let mut wire = Vec::with_capacity(128);
-        wire.extend_from_slice(format!("*{}\r\n", args.len()).as_bytes());
-        for a in args {
-            wire.extend_from_slice(format!("${}\r\n", a.len()).as_bytes());
-            wire.extend_from_slice(a);
-            wire.extend_from_slice(b"\r\n");
-        }
+        Self::encode_cmd(&mut wire, args);
         self.reader
             .get_mut()
             .write_all(&wire)
             .map_err(|e| format!("RESP write error: {e}"))?;
         self.read_reply()
+    }
+
+    /// Sends N RESP commands in a single TCP write and reads N replies (true pipelining).
+    pub fn pipeline(&mut self, cmds: &[Vec<Vec<u8>>]) -> Result<Vec<Vec<u8>>, String> {
+        if cmds.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut wire = Vec::with_capacity(cmds.len() * 64);
+        for c in cmds {
+            let refs: Vec<&[u8]> = c.iter().map(|b| b.as_slice()).collect();
+            Self::encode_cmd(&mut wire, &refs);
+        }
+        self.reader
+            .get_mut()
+            .write_all(&wire)
+            .map_err(|e| format!("RESP pipeline write error: {e}"))?;
+        let mut replies = Vec::with_capacity(cmds.len());
+        for _ in 0..cmds.len() {
+            replies.push(self.read_reply()?);
+        }
+        Ok(replies)
     }
 
     fn read_reply(&mut self) -> Result<Vec<u8>, String> {
@@ -68,27 +97,74 @@ impl RespClient {
         Ok(line.into_bytes())
     }
 
-    /// Returns `true` if the product's `delta_hash` is new or changed in QorKV,
-    /// updating the stored hash with TTL on change.
-    pub fn check_and_update_delta(
+    /// Fetches previous `<hash>|<price>` strings for a batch of keys in 1 pipelined round-trip.
+    pub fn pipeline_get(&mut self, keys: &[String]) -> Result<Vec<Option<String>>, String> {
+        let cmds: Vec<Vec<Vec<u8>>> = keys
+            .iter()
+            .map(|k| vec![b"GET".to_vec(), k.as_bytes().to_vec()])
+            .collect();
+        let replies = self.pipeline(&cmds)?;
+        Ok(replies
+            .into_iter()
+            .map(|r| {
+                if r == b"$-1\r\n" {
+                    None
+                } else {
+                    Some(String::from_utf8_lossy(&r).to_string())
+                }
+            })
+            .collect())
+    }
+
+    /// Writes `(key, value)` pairs with TTL in 1 pipelined round-trip.
+    pub fn pipeline_set_ex(
         &mut self,
-        hash_key: &str,
-        delta_hash: &str,
+        pairs: &[(String, String)],
         ttl_secs: u64,
-    ) -> Result<bool, String> {
-        let existing = self.cmd(&[b"GET", hash_key.as_bytes()])?;
-        if existing == delta_hash.as_bytes() {
-            return Ok(false);
+    ) -> Result<(), String> {
+        if pairs.is_empty() {
+            return Ok(());
         }
-        let ttl_str = ttl_secs.to_string();
-        let _ = self.cmd(&[
-            b"SET",
-            hash_key.as_bytes(),
-            delta_hash.as_bytes(),
-            b"EX",
-            ttl_str.as_bytes(),
-        ])?;
-        Ok(true)
+        let ttl_b = ttl_secs.to_string().into_bytes();
+        let cmds: Vec<Vec<Vec<u8>>> = pairs
+            .iter()
+            .map(|(k, v)| {
+                vec![
+                    b"SET".to_vec(),
+                    k.as_bytes().to_vec(),
+                    v.as_bytes().to_vec(),
+                    b"EX".to_vec(),
+                    ttl_b.clone(),
+                ]
+            })
+            .collect();
+        let _ = self.pipeline(&cmds)?;
+        Ok(())
+    }
+
+    /// Indexes changed products into QorKV native BM25/Facet search index (`QOR.FT.ADD`).
+    pub fn pipeline_ft_add(
+        &mut self,
+        index: &str,
+        docs: &[(String, String)],
+    ) -> Result<(), String> {
+        if docs.is_empty() {
+            return Ok(());
+        }
+        let idx_b = index.as_bytes().to_vec();
+        let cmds: Vec<Vec<Vec<u8>>> = docs
+            .iter()
+            .map(|(sku, json)| {
+                vec![
+                    b"QOR.FT.ADD".to_vec(),
+                    idx_b.clone(),
+                    sku.as_bytes().to_vec(),
+                    json.as_bytes().to_vec(),
+                ]
+            })
+            .collect();
+        let _ = self.pipeline(&cmds)?;
+        Ok(())
     }
 
     /// Pushes a JSON batch into QorKV's distributed Work-Stealing queue (`QOR.QUEUE.WPUSH`).
@@ -110,6 +186,27 @@ impl RespClient {
                 String::from_utf8_lossy(&rep).trim()
             ));
         }
+        Ok(())
+    }
+
+    pub fn get_string(&mut self, key: &str) -> Result<Option<String>, String> {
+        let r = self.cmd(&[b"GET", key.as_bytes()])?;
+        if r == b"$-1\r\n" {
+            Ok(None)
+        } else {
+            Ok(Some(String::from_utf8_lossy(&r).to_string()))
+        }
+    }
+
+    pub fn set_string(&mut self, key: &str, val: &str, ttl_secs: u64) -> Result<(), String> {
+        let ttl = ttl_secs.to_string();
+        let _ = self.cmd(&[
+            b"SET",
+            key.as_bytes(),
+            val.as_bytes(),
+            b"EX",
+            ttl.as_bytes(),
+        ])?;
         Ok(())
     }
 }

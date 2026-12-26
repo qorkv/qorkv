@@ -1,0 +1,39 @@
+# WooCommerce / WordPress XML Product Feed Profile (with Tiered Pricing + VAT + Anomaly Guard)
+feed_id: woocommerce_xml
+format: xml
+pool: xml_catalog_import
+worker_lane: woocommerce_lane
+item_tag: product
+batch_size: 100
+default_currency: EUR
+vat_rate_pct: 20.0
+round_ending: 0.90
+detect_missing_skus: true
+delta_hash_ttl_secs: 604800
+
+pricing_rules:
+  - min_price: 0.0
+    max_price: 100.0
+    multiplier: 1.35
+  - min_price: 100.01
+    max_price: 500.0
+    multiplier: 1.20
+  - min_price: 500.01
+    multiplier: 1.12
+
+anomaly_guard:
+  min_allowed_price: 1.0
+  max_price_drop_pct: 50.0
+
+fields:
+  sku: ["sku", "id"]
+  title: ["name", "title"]
+  price: ["regular_price", "price"]
+  sale_price: ["sale_price"]
+  stock: ["stock_quantity", "stock"]
+  availability: ["stock_status"]
+  category: ["categories", "category"]
+  brand: ["brand", "pa_brand"]
+  barcode: ["gtin", "ean", "barcode"]
+  image: ["image", "gallery_image", "image_url"]
+  url: ["permalink", "url"]
