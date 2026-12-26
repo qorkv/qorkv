@@ -1,0 +1,23 @@
+# High-Volume B2B / Auto-Parts / Wholesale Catalog XML Profile
+feed_id: b2b_wholesale
+pool: xml_catalog_import
+worker_lane: b2b_heavy_lane
+item_tag: item
+batch_size: 200
+price_multiplier: 1.15
+default_currency: EUR
+skip_zero_stock: true
+delta_hash_ttl_secs: 604800
+
+fields:
+  sku: ["oem_code", "part_number", "sku", "id"]
+  title: ["title", "description_short", "name"]
+  price: ["wholesale_price", "net_price", "price"]
+  sale_price: ["promo_price", "sale_price"]
+  stock: ["available_qty", "warehouse_stock", "stock"]
+  currency: ["currency"]
+  category: ["category_tree", "category"]
+  brand: ["manufacturer", "brand"]
+  barcode: ["ean13", "gtin", "barcode"]
+  image: ["primary_image", "image_url"]
+  url: ["catalog_url", "url"]

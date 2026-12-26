@@ -5,6 +5,7 @@ members = [
     "crates/qorkv-proto",
     "crates/qorkv-server",
     "crates/qorkv-bench",
+    "crates/qorkv-ingest",
 ]
 
 [workspace.package]

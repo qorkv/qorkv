@@ -1,0 +1,23 @@
+# Generic E-Commerce Supplier XML Feed Profile (Shopify / WooCommerce / OpenCart / Laravel / Custom)
+feed_id: generic_supplier
+pool: xml_catalog_import
+worker_lane: supplier_default
+item_tag: product
+batch_size: 100
+price_multiplier: 1.0
+default_currency: USD
+skip_zero_stock: false
+delta_hash_ttl_secs: 604800
+
+fields:
+  sku: ["sku", "code", "stock_code", "id"]
+  title: ["title", "name", "product_name"]
+  price: ["price", "list_price"]
+  sale_price: ["sale_price", "discount_price"]
+  stock: ["stock", "quantity", "qty"]
+  currency: ["currency", "currency_code"]
+  category: ["category", "category_path"]
+  brand: ["brand", "manufacturer"]
+  barcode: ["barcode", "ean", "gtin"]
+  image: ["image", "image_url", "main_image"]
+  url: ["url", "product_url"]

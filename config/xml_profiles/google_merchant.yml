@@ -1,0 +1,23 @@
+# Google Merchant / Shopping RSS 2.0 XML Feed Profile
+feed_id: google_merchant
+pool: xml_catalog_import
+worker_lane: google_merchant_lane
+item_tag: item
+batch_size: 100
+price_multiplier: 1.0
+default_currency: USD
+skip_zero_stock: false
+delta_hash_ttl_secs: 604800
+
+fields:
+  sku: ["g:id", "id", "sku"]
+  title: ["g:title", "title"]
+  price: ["g:price", "price"]
+  sale_price: ["g:sale_price", "sale_price"]
+  stock: ["g:quantity", "stock", "quantity"]
+  availability: ["g:availability", "availability"]
+  category: ["g:product_type", "g:google_product_category", "category"]
+  brand: ["g:brand", "brand"]
+  barcode: ["g:gtin", "g:mpn", "gtin", "barcode"]
+  image: ["g:image_link", "image"]
+  url: ["g:link", "link"]
