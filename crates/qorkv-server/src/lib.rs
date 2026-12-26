@@ -1740,6 +1740,179 @@ fn execute_command_with_broker(
                         Err(e) => Reply::Error(format!("ERR {e}")),
                     }
                 }
+                Command::HExpire {
+                    key,
+                    ttl_secs,
+                    fields,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&key]) {
+                        return err;
+                    }
+                    match engine.hexpire(tid, &key, ttl_secs, &fields) {
+                        Ok(codes) => Reply::Array(codes.into_iter().map(Reply::Integer).collect()),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::HTtl { key, fields } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&key]) {
+                        return err;
+                    }
+                    match engine.httl(tid, &key, &fields) {
+                        Ok(ttls) => Reply::Array(ttls.into_iter().map(Reply::Integer).collect()),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::HSetEx {
+                    key,
+                    ttl_secs,
+                    pairs,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&key]) {
+                        return err;
+                    }
+                    match engine.hsetex(tid, &key, ttl_secs, &pairs) {
+                        Ok(n) => Reply::Integer(n as i64),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::HGetEx {
+                    key,
+                    ttl_secs,
+                    persist,
+                    fields,
+                } => {
+                    let perm = if ttl_secs.is_some() || persist {
+                        Permission::Write
+                    } else {
+                        Permission::Read
+                    };
+                    if let Some(err) = check_rbac(principal, perm, &[&key]) {
+                        return err;
+                    }
+                    match engine.hgetex(tid, &key, ttl_secs, persist, &fields) {
+                        Ok(vals) => Reply::Array(
+                            vals.into_iter()
+                                .map(|v| v.map(Reply::Bulk).unwrap_or(Reply::Nil))
+                                .collect(),
+                        ),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::HGetDel { key, fields } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&key]) {
+                        return err;
+                    }
+                    match engine.hgetdel(tid, &key, &fields) {
+                        Ok(vals) => Reply::Array(
+                            vals.into_iter()
+                                .map(|v| v.map(Reply::Bulk).unwrap_or(Reply::Nil))
+                                .collect(),
+                        ),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::MemoryUsage { key } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&key]) {
+                        return err;
+                    }
+                    match engine.memory_usage(tid, &key) {
+                        Ok(Some(bytes)) => Reply::Integer(bytes as i64),
+                        Ok(None) => Reply::Nil,
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::SlowLogGet { count } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[]) {
+                        return err;
+                    }
+                    match engine.slowlog_get(tid, count) {
+                        Ok(items) => Reply::Array(
+                            items
+                                .into_iter()
+                                .map(|e| {
+                                    Reply::Array(vec![
+                                        Reply::Integer(e.id as i64),
+                                        Reply::Integer(e.timestamp_secs as i64),
+                                        Reply::Integer(e.duration_us as i64),
+                                        Reply::Bulk(e.command.into_bytes()),
+                                    ])
+                                })
+                                .collect(),
+                        ),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::SlowLogLen => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[]) {
+                        return err;
+                    }
+                    match engine.slowlog_len(tid) {
+                        Ok(n) => Reply::Integer(n as i64),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::SlowLogReset => {
+                    if let Some(err) = check_rbac(principal, Permission::Ops, &[]) {
+                        return err;
+                    }
+                    match engine.slowlog_reset(tid) {
+                        Ok(()) => Reply::Simple("OK".to_string()),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorLockAcquire {
+                    resource,
+                    owner,
+                    ttl_ms,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&resource]) {
+                        return err;
+                    }
+                    match engine.lock_acquire(tid, &resource, &owner, ttl_ms) {
+                        Ok(res) => Reply::Array(vec![
+                            Reply::Integer(if res.acquired { 1 } else { 0 }),
+                            Reply::Integer(res.fencing_token as i64),
+                            Reply::Integer(res.ttl_ms as i64),
+                        ]),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorLockRenew {
+                    resource,
+                    owner,
+                    ttl_ms,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&resource]) {
+                        return err;
+                    }
+                    match engine.lock_renew(tid, &resource, &owner, ttl_ms) {
+                        Ok(ok) => Reply::Integer(if ok { 1 } else { 0 }),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorLockRelease { resource, owner } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&resource]) {
+                        return err;
+                    }
+                    match engine.lock_release(tid, &resource, &owner) {
+                        Ok(ok) => Reply::Integer(if ok { 1 } else { 0 }),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorLockInfo { resource } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&resource]) {
+                        return err;
+                    }
+                    match engine.lock_info(tid, &resource) {
+                        Ok(Some(info)) => Reply::Array(vec![
+                            Reply::Bulk(info.owner.into_bytes()),
+                            Reply::Integer(info.fencing_token as i64),
+                            Reply::Integer(info.remaining_ms as i64),
+                        ]),
+                        Ok(None) => Reply::Nil,
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
                 Command::ClientTracking { enabled, prefix } => {
                     if let Some(ref p) = prefix {
                         if let Some(err) = check_rbac(principal, Permission::Read, &[p.as_str()]) {
