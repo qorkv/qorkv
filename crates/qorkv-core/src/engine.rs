@@ -64,6 +64,17 @@ pub(crate) struct Shard {
     pub(crate) entries: HashMap<(TenantId, Box<str>), Entry>,
 }
 
+/// Zero-allocation borrowed lookup key for `HashMap<(TenantId, Box<str>), Entry>` via `hashbrown::Equivalent`.
+#[derive(Hash)]
+pub(crate) struct KeyRef<'a>(pub(crate) TenantId, pub(crate) &'a str);
+
+impl hashbrown::Equivalent<(TenantId, Box<str>)> for KeyRef<'_> {
+    #[inline]
+    fn equivalent(&self, key: &(TenantId, Box<str>)) -> bool {
+        self.0 == key.0 && self.1 == &*key.1
+    }
+}
+
 pub(crate) struct TenantRuntime {
     pub(crate) name: String,
     pub(crate) ram_bytes: AtomicUsize,
@@ -434,11 +445,18 @@ impl QorkvEngine {
         Ok(())
     }
 
+    #[inline]
     pub(crate) fn shard_index(&self, tenant: TenantId, key: &str) -> usize {
         let mut hasher = self.hasher_builder.build_hasher();
         tenant.hash(&mut hasher);
         key.hash(&mut hasher);
-        (hasher.finish() as usize) % self.shards.len()
+        let h = hasher.finish() as usize;
+        let len = self.shards.len();
+        if len.is_power_of_two() {
+            h & (len - 1)
+        } else {
+            h % len
+        }
     }
 
     pub(crate) fn now_ms() -> u64 {
@@ -484,11 +502,18 @@ impl QorkvEngine {
         }
         let rt = self.tenant_rt(tenant)?;
         let ops = rt.ops_total.fetch_add(1, Ordering::Relaxed);
-        rt.hot_keys.record_size(key, value.len());
+        let fast_single = self.security_mode() == crate::security::SecurityMode::FastSingle;
+        if !fast_single && (ops & 15) == 0 {
+            rt.hot_keys.record_size(key, value.len());
+        }
 
         let compact = CompactValue::from_bytes(value);
         let new_ram = key.len() + compact.ram_bytes() + std::mem::size_of::<Entry>();
-        let now = Self::now_ms();
+        let now = if ttl_ms.is_some() || nx {
+            Self::now_ms()
+        } else {
+            0
+        };
         let expires_at_ms = ttl_ms.map(|ms| now.saturating_add(ms));
         let tick = self.next_tick();
 
@@ -497,28 +522,29 @@ impl QorkvEngine {
             .write()
             .map_err(|_| CoreError::Io(std::io::Error::other("shard lock poisoned")))?;
 
-        let lookup_key = (tenant, key.into());
-        if nx {
-            if let Some(existing) = shard.entries.get(&lookup_key) {
-                if !is_expired(existing.expires_at_ms, now) {
-                    return Ok(false);
-                }
+        let key_ref = KeyRef(tenant, key);
+        let is_new_key = if let Some(existing) = shard.entries.get_mut(&key_ref) {
+            if nx && !is_expired(existing.expires_at_ms, now) {
+                return Ok(false);
             }
-        }
-
-        let is_new_key = if let Some(old) = shard.entries.insert(
-            lookup_key,
-            Entry {
-                value: compact,
-                expires_at_ms,
-                last_access_tick: tick,
-                ram_bytes: new_ram,
-                freq: AtomicU8::new(0),
-            },
-        ) {
-            sub_saturating(&rt.ram_bytes, old.ram_bytes);
+            sub_saturating(&rt.ram_bytes, existing.ram_bytes);
+            existing.value = compact;
+            existing.expires_at_ms = expires_at_ms;
+            existing.last_access_tick = tick;
+            existing.ram_bytes = new_ram;
+            existing.freq.store(0, Ordering::Relaxed);
             false
         } else {
+            shard.entries.insert(
+                (tenant, Box::<str>::from(key)),
+                Entry {
+                    value: compact,
+                    expires_at_ms,
+                    last_access_tick: tick,
+                    ram_bytes: new_ram,
+                    freq: AtomicU8::new(0),
+                },
+            );
             rt.keys.fetch_add(1, Ordering::Relaxed);
             true
         };
@@ -541,7 +567,7 @@ impl QorkvEngine {
             }
         }
 
-        if record_wal {
+        if record_wal && (!fast_single || self.wal.is_some()) {
             let op = WalOp::Set {
                 tenant_id: tenant.0,
                 key: key.to_string(),
@@ -563,34 +589,53 @@ impl QorkvEngine {
         Ok(true)
     }
 
-    pub fn get(&self, tenant: TenantId, key: &str) -> Result<Option<Vec<u8>>, CoreError> {
+    /// Zero-allocation hot-path `GET` directly invoking `on_hit(&[u8])` while holding the shard
+    /// read lock for inline/raw values (0 `Box<str>` alloc, 0 `Vec<u8>` alloc, 0 clock syscall
+    /// when `expires_at_ms == None`).
+    pub fn get_with<R, F>(
+        &self,
+        tenant: TenantId,
+        key: &str,
+        on_hit: F,
+    ) -> Result<Option<R>, CoreError>
+    where
+        F: FnOnce(&[u8]) -> R,
+    {
         self.auth.check_rate_limit(tenant)?;
         let rt = self.tenant_rt(tenant)?;
         let ops = rt.ops_total.fetch_add(1, Ordering::Relaxed);
-        rt.hot_keys.record_access(key);
-        let now = Self::now_ms();
+        let fast_single = self.security_mode() == crate::security::SecurityMode::FastSingle;
+        if !fast_single && (ops & 15) == 0 {
+            rt.hot_keys.record_access(key);
+        }
         let idx = self.shard_index(tenant, key);
+        let key_ref = KeyRef(tenant, key);
 
-        // Fast read path
+        // Fast read path: 0 heap allocations on inline/raw hits, 0 clock syscall when no TTL
         {
             let shard = self.shards[idx]
                 .read()
                 .map_err(|_| CoreError::Io(std::io::Error::other("shard lock poisoned")))?;
-            let lookup_key = (tenant, Box::<str>::from(key));
-            if let Some(entry) = shard.entries.get(&lookup_key) {
-                if !is_expired(entry.expires_at_ms, now) && !entry.value.is_warm_disk() {
-                    // Lock-free S3-FIFO 2-bit hit counter bump (capped at 3)
+            if let Some(entry) = shard.entries.get(&key_ref) {
+                let expired = match entry.expires_at_ms {
+                    Some(exp) => exp <= Self::now_ms(),
+                    None => false,
+                };
+                if !expired && !entry.value.is_warm_disk() {
                     let cur = entry.freq.load(Ordering::Relaxed);
                     if cur < 3 {
                         entry.freq.store(cur + 1, Ordering::Relaxed);
                     }
-                    // Sampled non-blocking W-TinyLFU frequency sketch update (zero contention)
-                    if (ops & 3) == 0 {
+                    if !fast_single && (ops & 7) == 0 {
                         if let Ok(mut sk) = rt.sketch.try_lock() {
                             sk.increment(key);
                         }
                     }
-                    return Ok(Some(entry.value.to_bytes()?));
+                    if let Some(slice) = entry.value.as_raw_slice() {
+                        return Ok(Some(on_hit(slice)));
+                    }
+                    let owned = entry.value.to_bytes()?;
+                    return Ok(Some(on_hit(&owned)));
                 }
             } else {
                 return Ok(None);
@@ -598,25 +643,28 @@ impl QorkvEngine {
         }
 
         // Write path for lazy expiration or warm-disk promote-on-read
+        let now = Self::now_ms();
         let mut shard = self.shards[idx]
             .write()
             .map_err(|_| CoreError::Io(std::io::Error::other("shard lock poisoned")))?;
-        let lookup_key = (tenant, Box::<str>::from(key));
-        let (is_exp, disk_ptr) = match shard.entries.get(&lookup_key) {
+        let (is_exp, disk_ptr) = match shard.entries.get(&key_ref) {
             None => return Ok(None),
             Some(entry) => {
                 if is_expired(entry.expires_at_ms, now) {
                     (true, None)
                 } else if let CompactValue::WarmDisk(ptr) = &entry.value {
                     (false, Some(ptr.clone()))
+                } else if let Some(slice) = entry.value.as_raw_slice() {
+                    return Ok(Some(on_hit(slice)));
                 } else {
-                    return Ok(Some(entry.value.to_bytes()?));
+                    let owned = entry.value.to_bytes()?;
+                    return Ok(Some(on_hit(&owned)));
                 }
             }
         };
 
         if is_exp {
-            if let Some(removed) = shard.entries.remove(&lookup_key) {
+            if let Some(removed) = shard.entries.remove(&key_ref) {
                 sub_saturating(&rt.ram_bytes, removed.ram_bytes);
                 sub_saturating(&rt.keys, 1);
             }
@@ -627,7 +675,7 @@ impl QorkvEngine {
             let bytes = rt.slab.read(&ptr)?;
             let promoted = CompactValue::from_bytes(&bytes);
             let promoted_ram = key.len() + promoted.ram_bytes() + std::mem::size_of::<Entry>();
-            if let Some(entry) = shard.entries.get_mut(&lookup_key) {
+            if let Some(entry) = shard.entries.get_mut(&key_ref) {
                 let old_ram = entry.ram_bytes;
                 entry.value = promoted;
                 entry.ram_bytes = promoted_ram;
@@ -636,10 +684,14 @@ impl QorkvEngine {
                 rt.ram_bytes.fetch_add(promoted_ram, Ordering::Relaxed);
                 rt.promoted_keys.fetch_add(1, Ordering::Relaxed);
             }
-            return Ok(Some(bytes));
+            return Ok(Some(on_hit(&bytes)));
         }
 
         Ok(None)
+    }
+
+    pub fn get(&self, tenant: TenantId, key: &str) -> Result<Option<Vec<u8>>, CoreError> {
+        self.get_with(tenant, key, |slice| slice.to_vec())
     }
 
     pub fn del(&self, tenant: TenantId, keys: &[String]) -> Result<u64, CoreError> {

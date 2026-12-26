@@ -86,6 +86,17 @@ impl CompactValue {
         }
     }
 
+    /// Zero-allocation slice access for inline and raw string values.
+    /// Returns `Some(&[u8])` without allocating, or `None` if compressed/disk/non-string.
+    #[inline]
+    pub fn as_raw_slice(&self) -> Option<&[u8]> {
+        match self {
+            Self::Inline { buf, len } => Some(&buf[..(*len as usize)]),
+            Self::Raw(slice) => Some(slice),
+            _ => None,
+        }
+    }
+
     pub fn ram_bytes(&self) -> usize {
         let base = std::mem::size_of::<Self>();
         match self {
