@@ -1992,6 +1992,144 @@ fn parse_args(args: Vec<Vec<u8>>) -> Result<Command, ProtoError> {
                 resource: as_str(&args[1])?,
             })
         }
+        "QOR.MEM.ADD" => {
+            // QOR.MEM.ADD agent_id kind content [TAGS a,b] [VEC [...]] [TTL secs]
+            if args.len() < 4 {
+                return Err(ProtoError::WrongArity("QOR.MEM.ADD".to_string()));
+            }
+            let agent_id = as_str(&args[1])?;
+            let kind = as_str(&args[2])?;
+            let content = as_str(&args[3])?;
+            let mut idx = 4;
+            let mut tags = Vec::new();
+            let mut vec_json = None;
+            let mut ttl_secs = None;
+            while idx < args.len() {
+                let tok = as_str(&args[idx])?;
+                if tok.eq_ignore_ascii_case("TAGS") && idx + 1 < args.len() {
+                    tags = as_str(&args[idx + 1])?
+                        .split(',')
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(String::from)
+                        .collect();
+                    idx += 2;
+                } else if tok.eq_ignore_ascii_case("VEC") && idx + 1 < args.len() {
+                    vec_json = Some(as_str(&args[idx + 1])?);
+                    idx += 2;
+                } else if tok.eq_ignore_ascii_case("TTL") && idx + 1 < args.len() {
+                    ttl_secs = Some(as_str(&args[idx + 1])?.parse::<u64>().map_err(|_| {
+                        ProtoError::Malformed("invalid QOR.MEM.ADD TTL".to_string())
+                    })?);
+                    idx += 2;
+                } else {
+                    return Err(ProtoError::Malformed(format!(
+                        "unknown QOR.MEM.ADD option: {tok}"
+                    )));
+                }
+            }
+            Ok(Command::QorMemAdd {
+                agent_id,
+                kind,
+                content,
+                tags,
+                vec_json,
+                ttl_secs,
+            })
+        }
+        "QOR.MEM.RECALL" => {
+            // QOR.MEM.RECALL agent_id query [LIMIT k] [KIND k] [TAG t]
+            if args.len() < 3 {
+                return Err(ProtoError::WrongArity("QOR.MEM.RECALL".to_string()));
+            }
+            let agent_id = as_str(&args[1])?;
+            let query = as_str(&args[2])?;
+            let mut idx = 3;
+            let mut limit = 10;
+            let mut kind_filter = None;
+            let mut tag_filter = None;
+            while idx < args.len() {
+                let tok = as_str(&args[idx])?;
+                if tok.eq_ignore_ascii_case("LIMIT") && idx + 1 < args.len() {
+                    limit = as_str(&args[idx + 1])?.parse::<usize>().map_err(|_| {
+                        ProtoError::Malformed("invalid QOR.MEM.RECALL LIMIT".to_string())
+                    })?;
+                    idx += 2;
+                } else if tok.eq_ignore_ascii_case("KIND") && idx + 1 < args.len() {
+                    kind_filter = Some(as_str(&args[idx + 1])?);
+                    idx += 2;
+                } else if tok.eq_ignore_ascii_case("TAG") && idx + 1 < args.len() {
+                    tag_filter = Some(as_str(&args[idx + 1])?);
+                    idx += 2;
+                } else {
+                    return Err(ProtoError::Malformed(format!(
+                        "unknown QOR.MEM.RECALL option: {tok}"
+                    )));
+                }
+            }
+            Ok(Command::QorMemRecall {
+                agent_id,
+                query,
+                limit,
+                kind_filter,
+                tag_filter,
+            })
+        }
+        "QOR.MEM.SUPERSEDE" => {
+            // QOR.MEM.SUPERSEDE agent_id old_id new_content [VEC [...]]
+            if args.len() < 4 {
+                return Err(ProtoError::WrongArity("QOR.MEM.SUPERSEDE".to_string()));
+            }
+            let agent_id = as_str(&args[1])?;
+            let old_id = as_str(&args[2])?;
+            let new_content = as_str(&args[3])?;
+            let mut vec_json = None;
+            if args.len() >= 6 && as_str(&args[4])?.eq_ignore_ascii_case("VEC") {
+                vec_json = Some(as_str(&args[5])?);
+            }
+            Ok(Command::QorMemSupersede {
+                agent_id,
+                old_id,
+                new_content,
+                vec_json,
+            })
+        }
+        "QOR.MEM.TIMELINE" => {
+            // QOR.MEM.TIMELINE agent_id [LIMIT k] [INCLUDE_SUPERSEDED]
+            if args.len() < 2 {
+                return Err(ProtoError::WrongArity("QOR.MEM.TIMELINE".to_string()));
+            }
+            let agent_id = as_str(&args[1])?;
+            let mut idx = 2;
+            let mut limit = 50;
+            let mut include_superseded = false;
+            while idx < args.len() {
+                let tok = as_str(&args[idx])?;
+                if tok.eq_ignore_ascii_case("LIMIT") && idx + 1 < args.len() {
+                    limit = as_str(&args[idx + 1])?.parse::<usize>().unwrap_or(50);
+                    idx += 2;
+                } else if tok.eq_ignore_ascii_case("INCLUDE_SUPERSEDED") {
+                    include_superseded = true;
+                    idx += 1;
+                } else {
+                    idx += 1;
+                }
+            }
+            Ok(Command::QorMemTimeline {
+                agent_id,
+                limit,
+                include_superseded,
+            })
+        }
+        "QOR.MEM.FORGET" => {
+            if args.len() != 3 {
+                return Err(ProtoError::WrongArity("QOR.MEM.FORGET".to_string()));
+            }
+            Ok(Command::QorMemForget {
+                agent_id: as_str(&args[1])?,
+                mem_id: as_str(&args[2])?,
+            })
+        }
         "JSON.GET" => {
             if args.len() < 2 || args.len() > 3 {
                 return Err(ProtoError::WrongArity("JSON.GET".to_string()));

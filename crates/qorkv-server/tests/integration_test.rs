@@ -1152,5 +1152,72 @@ async fn v213_hash_field_ttl_fencing_locks_memory_usage_slowlog() {
     let n = cli.read(&mut buf).await.unwrap();
     assert_eq!(&buf[..n], b"+OK\r\n");
 
+    // 5. AI Agent 3-Tier Temporal Memory (QOR.MEM.ADD / RECALL / SUPERSEDE / TIMELINE / FORGET)
+    cli.write_all(&resp_cmd(&[
+        "QOR.MEM.ADD",
+        "sales_bot",
+        "preference",
+        "VIP user prefers Yurtiçi Kargo",
+        "TAGS",
+        "shipping,vip",
+        "VEC",
+        "[0.9,0.1,0.0]",
+    ]))
+    .await
+    .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    let m1_resp = String::from_utf8_lossy(&buf[..n]).to_string();
+    let m1_id = m1_resp.lines().nth(1).unwrap().to_string();
+    assert!(m1_id.starts_with("mem_"));
+
+    cli.write_all(&resp_cmd(&[
+        "QOR.MEM.SUPERSEDE",
+        "sales_bot",
+        &m1_id,
+        "VIP user switched to Aras Kargo",
+        "VEC",
+        "[0.9,0.1,0.0]",
+    ]))
+    .await
+    .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    let m2_resp = String::from_utf8_lossy(&buf[..n]).to_string();
+    let m2_id = m2_resp.lines().nth(1).unwrap().to_string();
+    assert_ne!(m1_id, m2_id);
+
+    cli.write_all(&resp_cmd(&[
+        "QOR.MEM.RECALL",
+        "sales_bot",
+        "[0.88,0.12,0.0]",
+        "LIMIT",
+        "5",
+        "TAG",
+        "vip",
+    ]))
+    .await
+    .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    let recall = String::from_utf8_lossy(&buf[..n]);
+    assert!(recall.contains("Aras Kargo"));
+    assert!(!recall.contains("Yurtiçi Kargo"));
+
+    cli.write_all(&resp_cmd(&[
+        "QOR.MEM.TIMELINE",
+        "sales_bot",
+        "LIMIT",
+        "10",
+        "INCLUDE_SUPERSEDED",
+    ]))
+    .await
+    .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    assert!(String::from_utf8_lossy(&buf[..n]).contains("superseded_by"));
+
+    cli.write_all(&resp_cmd(&["QOR.MEM.FORGET", "sales_bot", &m1_id]))
+        .await
+        .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b":1\r\n");
+
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1913,6 +1913,118 @@ fn execute_command_with_broker(
                         Err(e) => Reply::Error(format!("ERR {e}")),
                     }
                 }
+                Command::QorMemAdd {
+                    agent_id,
+                    kind,
+                    content,
+                    tags,
+                    vec_json,
+                    ttl_secs,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&agent_id]) {
+                        return err;
+                    }
+                    let parsed_vec: Option<Vec<f32>> = match vec_json {
+                        Some(ref s) => match serde_json::from_str::<Vec<f32>>(s) {
+                            Ok(v) => Some(v),
+                            Err(e) => {
+                                return Reply::Error(format!("ERR invalid memory vector: {e}"));
+                            }
+                        },
+                        None => None,
+                    };
+                    match engine.mem_add(
+                        tid,
+                        &agent_id,
+                        &kind,
+                        content,
+                        tags,
+                        parsed_vec.as_deref(),
+                        ttl_secs,
+                    ) {
+                        Ok(id) => Reply::Bulk(id.into_bytes()),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorMemRecall {
+                    agent_id,
+                    query,
+                    limit,
+                    kind_filter,
+                    tag_filter,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&agent_id]) {
+                        return err;
+                    }
+                    match engine.mem_recall(
+                        tid,
+                        &agent_id,
+                        &query,
+                        limit,
+                        kind_filter.as_deref(),
+                        tag_filter.as_deref(),
+                    ) {
+                        Ok(items) => match serde_json::to_vec(&items) {
+                            Ok(bytes) => Reply::Bulk(bytes),
+                            Err(e) => Reply::Error(format!("ERR {e}")),
+                        },
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorMemSupersede {
+                    agent_id,
+                    old_id,
+                    new_content,
+                    vec_json,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&agent_id]) {
+                        return err;
+                    }
+                    let parsed_vec: Option<Vec<f32>> = match vec_json {
+                        Some(ref s) => match serde_json::from_str::<Vec<f32>>(s) {
+                            Ok(v) => Some(v),
+                            Err(e) => {
+                                return Reply::Error(format!("ERR invalid memory vector: {e}"));
+                            }
+                        },
+                        None => None,
+                    };
+                    match engine.mem_supersede(
+                        tid,
+                        &agent_id,
+                        &old_id,
+                        new_content,
+                        parsed_vec.as_deref(),
+                    ) {
+                        Ok(new_id) => Reply::Bulk(new_id.into_bytes()),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorMemTimeline {
+                    agent_id,
+                    limit,
+                    include_superseded,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&agent_id]) {
+                        return err;
+                    }
+                    match engine.mem_timeline(tid, &agent_id, limit, include_superseded) {
+                        Ok(items) => match serde_json::to_vec(&items) {
+                            Ok(bytes) => Reply::Bulk(bytes),
+                            Err(e) => Reply::Error(format!("ERR {e}")),
+                        },
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorMemForget { agent_id, mem_id } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&agent_id]) {
+                        return err;
+                    }
+                    match engine.mem_forget(tid, &agent_id, &mem_id) {
+                        Ok(deleted) => Reply::Integer(if deleted { 1 } else { 0 }),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
                 Command::ClientTracking { enabled, prefix } => {
                     if let Some(ref p) = prefix {
                         if let Some(err) = check_rbac(principal, Permission::Read, &[p.as_str()]) {

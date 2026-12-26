@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod admission;
+pub mod agent_memory;
 pub mod audit;
 pub mod backup;
 pub mod bloom;
