@@ -911,5 +911,25 @@ async fn v211_streams_xautoclaim_dlq_idempotency_xtrim_xdel() {
     let n = cli.read(&mut buf).await.unwrap();
     assert_eq!(&buf[..n], b":0\r\n"); // first_id was already trimmed
 
+    // 7. Valkey-style LZ4-compressed WAL replication pull
+    cli.write_all(&resp_cmd(&[
+        "SET",
+        "repl:k1",
+        "hello-lz4-replication-payload",
+    ]))
+    .await
+    .unwrap();
+    let _ = cli.read(&mut buf).await.unwrap();
+    cli.write_all(&resp_cmd(&["QOR.REPL.PULL", "0", "100", "LZ4"]))
+        .await
+        .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    let repl_resp = String::from_utf8_lossy(&buf[..n]);
+    assert!(
+        repl_resp.starts_with("*4\r\n"),
+        "LZ4 pull returns 4-element array: [offset, LZ4, count, bytes]"
+    );
+    assert!(repl_resp.contains("$3\r\nLZ4\r\n"));
+
     let _ = std::fs::remove_dir_all(&dir);
 }

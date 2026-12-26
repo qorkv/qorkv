@@ -6,6 +6,7 @@
 
 use crate::CoreError;
 use serde::Serialize;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const MAX_SEMANTIC_ENTRIES: usize = 10_000;
 const MAX_SEMANTIC_DIM: usize = 4096;
@@ -15,6 +16,8 @@ struct SemanticEntry {
     unit_vec: Box<[f32]>,
     response: String,
     expires_at_ms: Option<u64>,
+    /// NSDI'24 SIEVE 1-bit visited flag (set atomically on read-only cache hits).
+    visited: AtomicBool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -28,6 +31,7 @@ pub struct SemanticHit {
 pub struct SemanticCacheStore {
     dim: Option<usize>,
     entries: Vec<SemanticEntry>,
+    sieve_hand: usize,
 }
 
 impl SemanticCacheStore {
@@ -57,11 +61,30 @@ impl SemanticCacheStore {
         let unit_vec = normalize(raw_vec)?;
         let expires_at_ms = ttl_ms.map(|t| now_ms.saturating_add(t));
 
-        // Purge expired & evict oldest if at cap
+        // Purge expired & evict one-hit wonders using NSDI'24 SIEVE if at capacity
         self.entries
             .retain(|e| e.expires_at_ms.map(|exp| exp > now_ms).unwrap_or(true) && e.id != id);
+        if self.sieve_hand >= self.entries.len() {
+            self.sieve_hand = 0;
+        }
         if self.entries.len() >= MAX_SEMANTIC_ENTRIES {
-            self.entries.remove(0);
+            loop {
+                if self.sieve_hand >= self.entries.len() {
+                    self.sieve_hand = 0;
+                }
+                if self.entries[self.sieve_hand]
+                    .visited
+                    .swap(false, Ordering::Relaxed)
+                {
+                    self.sieve_hand += 1;
+                } else {
+                    self.entries.remove(self.sieve_hand);
+                    if self.sieve_hand >= self.entries.len() {
+                        self.sieve_hand = 0;
+                    }
+                    break;
+                }
+            }
         }
 
         self.entries.push(SemanticEntry {
@@ -69,6 +92,7 @@ impl SemanticCacheStore {
             unit_vec,
             response,
             expires_at_ms,
+            visited: AtomicBool::new(false),
         });
         Ok(())
     }
@@ -106,10 +130,13 @@ impl SemanticCacheStore {
             }
         }
 
-        Ok(best.map(|(e, score)| SemanticHit {
-            id: e.id.clone(),
-            score,
-            response: e.response.clone(),
+        Ok(best.map(|(e, score)| {
+            e.visited.store(true, Ordering::Relaxed);
+            SemanticHit {
+                id: e.id.clone(),
+                score,
+                response: e.response.clone(),
+            }
         }))
     }
 

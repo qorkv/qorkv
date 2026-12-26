@@ -48,6 +48,7 @@ if command -v systemctl >/dev/null 2>&1 && [ -d /run/systemd/system ]; then syst
 [dependencies]
 bytes.workspace = true
 clap.workspace = true
+lz4_flex.workspace = true
 qorkv-core = { path = "../qorkv-core" }
 qorkv-proto = { path = "../qorkv-proto" }
 rmp-serde.workspace = true

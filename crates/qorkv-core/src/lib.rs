@@ -24,6 +24,7 @@ pub mod s3fifo;
 pub mod search;
 pub mod security;
 pub mod semantic_cache;
+pub mod sieve;
 pub mod snapshot;
 pub mod streams;
 pub mod timeseries;
