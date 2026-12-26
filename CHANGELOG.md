@@ -3,6 +3,14 @@
 All notable changes to **QorKV** will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [2.14.0] - 2026-12-26
+### Added
+- **Valkey 9.2-Inspired Hierarchical Path Hash (`QOR.PATH.SET`, `MATCH`, `PREFIX`, `DEL`):**
+  - Segment-compressed trie engine (`crates/qorkv-core/src/path_hash.rs`) enabling `O(depth)` longest-prefix routing (multi-tenant e-commerce category/URL routing, API gateway path rules, feature flags) and fast prefix/autocomplete scans inside a single per-tenant key.
+- **Upstash / Momento-Compatible Serverless HTTP REST & Pipeline API (`POST /api/v1/cmd`, `POST /api/v1/pipeline`):**
+  - Built directly into the Studio/Metrics listener (`:9121`) for connectionless edge runtimes (Cloudflare Workers, Vercel Edge, AWS Lambda) without TCP connection pools.
+  - Supports single-command execution (`["SET","key","val"]`) and atomic batched pipelines (up to 100 commands in 1 HTTP RTT) enforced by full Zero-Trust `X-QorKV-Tenant` + `Authorization: Bearer` RBAC/key-prefix authentication and IP brute-force lockout.
+
 ## [2.13.0] - 2026-12-26
 ### Added
 - **AI Agent 3-Tier Temporal Memory Engine (`QOR.MEM.ADD`, `RECALL`, `SUPERSEDE`, `TIMELINE`, `FORGET`):**
