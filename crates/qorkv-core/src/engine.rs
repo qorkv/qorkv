@@ -107,6 +107,7 @@ pub(crate) struct TenantRuntime {
     pub(crate) geo: RwLock<crate::geo::GeoStore>,
     pub(crate) locks: Mutex<crate::locks::DistributedLockStore>,
     pub(crate) slowlog: Mutex<crate::slowlog::SlowLog>,
+    pub(crate) agent_memory: RwLock<crate::agent_memory::AgentMemoryStore>,
     /// Optional per-field TTL map for Redis 8 / Valkey 9 `HEXPIRE` / `HSETEX` / `HGETEX`.
     /// Only checked when `has_hash_field_ttls` is true (zero overhead on standard hashes).
     pub(crate) hash_field_ttls: RwLock<HashFieldTtlMap>,
@@ -177,6 +178,7 @@ impl QorkvEngine {
                     geo: RwLock::new(crate::geo::GeoStore::default()),
                     locks: Mutex::new(crate::locks::DistributedLockStore::default()),
                     slowlog: Mutex::new(crate::slowlog::SlowLog::default()),
+                    agent_memory: RwLock::new(crate::agent_memory::AgentMemoryStore::default()),
                     hash_field_ttls: RwLock::new(HashMap::new()),
                     has_hash_field_ttls: AtomicBool::new(false),
                 },
@@ -1252,6 +1254,111 @@ impl QorkvEngine {
             .map_err(|_| CoreError::Io(std::io::Error::other("slowlog lock poisoned")))?;
         sl.reset();
         Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn mem_add(
+        &self,
+        tenant: TenantId,
+        agent_id: &str,
+        kind: &str,
+        content: String,
+        tags: Vec<String>,
+        raw_vec: Option<&[f32]>,
+        ttl_secs: Option<u64>,
+    ) -> Result<String, CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut store = rt
+            .agent_memory
+            .write()
+            .map_err(|_| CoreError::Io(std::io::Error::other("agent_memory lock poisoned")))?;
+        store.add(
+            agent_id,
+            kind,
+            content,
+            tags,
+            raw_vec,
+            ttl_secs,
+            Self::now_ms(),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn mem_recall(
+        &self,
+        tenant: TenantId,
+        agent_id: &str,
+        query: &str,
+        limit: usize,
+        kind_filter: Option<&str>,
+        tag_filter: Option<&str>,
+    ) -> Result<Vec<crate::agent_memory::MemoryView>, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let store = rt
+            .agent_memory
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("agent_memory lock poisoned")))?;
+        store.recall(
+            agent_id,
+            query,
+            limit,
+            kind_filter,
+            tag_filter,
+            Self::now_ms(),
+        )
+    }
+
+    pub fn mem_supersede(
+        &self,
+        tenant: TenantId,
+        agent_id: &str,
+        old_id: &str,
+        new_content: String,
+        raw_vec: Option<&[f32]>,
+    ) -> Result<String, CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut store = rt
+            .agent_memory
+            .write()
+            .map_err(|_| CoreError::Io(std::io::Error::other("agent_memory lock poisoned")))?;
+        store.supersede(agent_id, old_id, new_content, raw_vec, Self::now_ms())
+    }
+
+    pub fn mem_timeline(
+        &self,
+        tenant: TenantId,
+        agent_id: &str,
+        limit: usize,
+        include_superseded: bool,
+    ) -> Result<Vec<crate::agent_memory::MemoryView>, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let store = rt
+            .agent_memory
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("agent_memory lock poisoned")))?;
+        Ok(store.timeline(agent_id, limit, include_superseded, Self::now_ms()))
+    }
+
+    pub fn mem_forget(
+        &self,
+        tenant: TenantId,
+        agent_id: &str,
+        mem_id: &str,
+    ) -> Result<bool, CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut store = rt
+            .agent_memory
+            .write()
+            .map_err(|_| CoreError::Io(std::io::Error::other("agent_memory lock poisoned")))?;
+        Ok(store.forget(agent_id, mem_id))
     }
 
     pub fn hgetall(

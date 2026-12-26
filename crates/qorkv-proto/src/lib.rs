@@ -510,6 +510,36 @@ pub enum Command {
     QorLockInfo {
         resource: String,
     },
+    QorMemAdd {
+        agent_id: String,
+        kind: String,
+        content: String,
+        tags: Vec<String>,
+        vec_json: Option<String>,
+        ttl_secs: Option<u64>,
+    },
+    QorMemRecall {
+        agent_id: String,
+        query: String,
+        limit: usize,
+        kind_filter: Option<String>,
+        tag_filter: Option<String>,
+    },
+    QorMemSupersede {
+        agent_id: String,
+        old_id: String,
+        new_content: String,
+        vec_json: Option<String>,
+    },
+    QorMemTimeline {
+        agent_id: String,
+        limit: usize,
+        include_superseded: bool,
+    },
+    QorMemForget {
+        agent_id: String,
+        mem_id: String,
+    },
     LPush {
         key: String,
         values: Vec<Vec<u8>>,
