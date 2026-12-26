@@ -76,7 +76,7 @@ jobs:
       - name: Stage built Python distributions into workspace dist/
         run: |
           mkdir -p dist
-          cp /tmp/baipp/dist/* dist/
+          cp /tmp/baipp/dist/*.whl /tmp/baipp/dist/*.tar.gz dist/
       - name: Publish to PyPI
         if: env.PYPI_TOKEN != ''
         env:
