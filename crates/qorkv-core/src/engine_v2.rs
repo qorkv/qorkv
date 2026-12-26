@@ -504,6 +504,18 @@ impl QorkvEngine {
         fields: Vec<(String, Vec<u8>)>,
         maxlen: Option<usize>,
     ) -> Result<String, CoreError> {
+        self.xadd_with_idempotency(tenant, stream, raw_id, fields, maxlen, None)
+    }
+
+    pub fn xadd_with_idempotency(
+        &self,
+        tenant: TenantId,
+        stream: &str,
+        raw_id: &str,
+        fields: Vec<(String, Vec<u8>)>,
+        maxlen: Option<usize>,
+        idempotency: Option<(&str, u64)>,
+    ) -> Result<String, CoreError> {
         self.ensure_writable()?;
         self.auth.check_rate_limit(tenant)?;
         let rt = self.tenant_rt(tenant)?;
@@ -512,7 +524,133 @@ impl QorkvEngine {
             .streams
             .lock()
             .map_err(|_| CoreError::Io(std::io::Error::other("stream store lock poisoned")))?;
-        store.xadd(stream, raw_id, fields, maxlen)
+        store.xadd_with_idempotency(stream, raw_id, fields, maxlen, idempotency)
+    }
+
+    pub fn xtrim(
+        &self,
+        tenant: TenantId,
+        stream: &str,
+        strategy: crate::streams::TrimStrategy,
+    ) -> Result<usize, CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut store = rt
+            .streams
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("stream store lock poisoned")))?;
+        Ok(store.xtrim(stream, strategy))
+    }
+
+    pub fn xdel(&self, tenant: TenantId, stream: &str, ids: &[String]) -> Result<usize, CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut store = rt
+            .streams
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("stream store lock poisoned")))?;
+        Ok(store.xdel(stream, ids))
+    }
+
+    pub fn xpending_summary(
+        &self,
+        tenant: TenantId,
+        stream: &str,
+        group: &str,
+    ) -> Result<crate::streams::PendingSummary, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let store = rt
+            .streams
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("stream store lock poisoned")))?;
+        store.xpending_summary(stream, group)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn xpending_detail(
+        &self,
+        tenant: TenantId,
+        stream: &str,
+        group: &str,
+        start: &str,
+        end: &str,
+        count: usize,
+        consumer: Option<&str>,
+    ) -> Result<Vec<crate::streams::PendingDetail>, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let store = rt
+            .streams
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("stream store lock poisoned")))?;
+        store.xpending_detail(stream, group, start, end, count, consumer)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn xautoclaim(
+        &self,
+        tenant: TenantId,
+        stream: &str,
+        group: &str,
+        consumer: &str,
+        min_idle_ms: u64,
+        start: &str,
+        count: Option<usize>,
+        max_delivery: Option<u64>,
+        dlq_stream: Option<&str>,
+    ) -> Result<crate::streams::AutoClaimResult, CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        rt.ops_total.fetch_add(1, Ordering::Relaxed);
+        let mut store = rt
+            .streams
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("stream store lock poisoned")))?;
+        store.xautoclaim(
+            stream,
+            group,
+            consumer,
+            min_idle_ms,
+            start,
+            count,
+            max_delivery,
+            dlq_stream,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn xclaim(
+        &self,
+        tenant: TenantId,
+        stream: &str,
+        group: &str,
+        consumer: &str,
+        min_idle_ms: u64,
+        ids: &[String],
+        force: bool,
+        retry_count: Option<u64>,
+    ) -> Result<Vec<crate::streams::StreamEntry>, CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        rt.ops_total.fetch_add(1, Ordering::Relaxed);
+        let mut store = rt
+            .streams
+            .lock()
+            .map_err(|_| CoreError::Io(std::io::Error::other("stream store lock poisoned")))?;
+        store.xclaim(
+            stream,
+            group,
+            consumer,
+            min_idle_ms,
+            ids,
+            force,
+            retry_count,
+        )
     }
 
     pub fn xlen(&self, tenant: TenantId, stream: &str) -> Result<usize, CoreError> {
