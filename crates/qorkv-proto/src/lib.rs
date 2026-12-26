@@ -167,6 +167,23 @@ pub enum Command {
         delay_ms: u64,
         max_retries: u32,
     },
+    QorQueueWpush {
+        pool: String,
+        worker_lane: String,
+        payload: Vec<u8>,
+    },
+    QorQueueSteal {
+        pool: String,
+        worker_lane: String,
+        visibility_timeout_ms: u64,
+    },
+    QorQueueWack {
+        pool: String,
+        job_id: u64,
+    },
+    QorQueueWstats {
+        pool: String,
+    },
     QorQueuePop {
         queue: String,
         visibility_timeout_ms: u64,
