@@ -481,6 +481,54 @@ where
                                 }
                             }
                         }
+                        Command::Get { key } if tx_queue.is_none() => {
+                            if let Some(principal) = authed.as_ref() {
+                                if let Some(err) = check_rbac(principal, Permission::Read, &[&key])
+                                {
+                                    err
+                                } else {
+                                    // Zero-copy direct-to-RESP-buffer GET (0 heap allocs on inline/raw hits)
+                                    match engine.get_with(principal.tenant, &key, |slice| {
+                                        use bytes::BufMut;
+                                        write_buf.put_u8(b'$');
+                                        let mut n = slice.len();
+                                        let mut digits = [0u8; 20];
+                                        let mut pos = digits.len();
+                                        loop {
+                                            pos -= 1;
+                                            digits[pos] = b'0' + (n % 10) as u8;
+                                            n /= 10;
+                                            if n == 0 {
+                                                break;
+                                            }
+                                        }
+                                        write_buf.extend_from_slice(&digits[pos..]);
+                                        write_buf.extend_from_slice(b"\r\n");
+                                        write_buf.extend_from_slice(slice);
+                                        write_buf.extend_from_slice(b"\r\n");
+                                    }) {
+                                        Ok(Some(())) => {
+                                            if write_buf.len() >= PIPELINE_FLUSH_THRESHOLD {
+                                                stream.write_all(&write_buf).await?;
+                                                write_buf.clear();
+                                            }
+                                            continue;
+                                        }
+                                        Ok(None) => {
+                                            write_buf.extend_from_slice(b"$-1\r\n");
+                                            if write_buf.len() >= PIPELINE_FLUSH_THRESHOLD {
+                                                stream.write_all(&write_buf).await?;
+                                                write_buf.clear();
+                                            }
+                                            continue;
+                                        }
+                                        Err(e) => Reply::Error(format!("ERR {e}")),
+                                    }
+                                }
+                            } else {
+                                Reply::Error("NOAUTH Authentication required".to_string())
+                            }
+                        }
                         other => {
                             execute_command_with_broker(&engine, Some(&broker), &mut authed, other)
                         }
