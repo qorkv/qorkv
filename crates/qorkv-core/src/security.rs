@@ -1,12 +1,59 @@
 use crate::CoreError;
 use hashbrown::HashMap;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::Instant;
 use subtle::ConstantTimeEq;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct TenantId(pub u32);
+
+/// Configurable security & performance profile for QorKV.
+///
+/// Users can choose the exact trade-off between strict multi-tenant Zero-Trust isolation
+/// and raw single-tenant loopback throughput:
+/// - `ZeroTrust` (default): mandatory `AUTH`, RBAC + key-prefix ACL, brute-force IP lockout,
+///   per-tenant QPS rate limiting, strict RAM/Disk quotas, and hash-chained Audit Log.
+/// - `Acl`: lightweight Redis/Valkey-compatible mode (`AUTH` + command/prefix ACL), bypassing
+///   hot-path rate-limit mutexes and audit-log hashing.
+/// - `FastSingle`: maximum-speed single-tenant trusted mode (loopback/private VPC) —
+///   auto-binds connections to the default tenant without requiring `AUTH` and bypasses
+///   hot-path RBAC, rate-limit, and audit checks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecurityMode {
+    #[default]
+    ZeroTrust,
+    Acl,
+    FastSingle,
+}
+
+impl SecurityMode {
+    pub fn as_u8(self) -> u8 {
+        match self {
+            Self::ZeroTrust => 0,
+            Self::Acl => 1,
+            Self::FastSingle => 2,
+        }
+    }
+
+    pub fn from_u8(v: u8) -> Self {
+        match v {
+            1 => Self::Acl,
+            2 => Self::FastSingle,
+            _ => Self::ZeroTrust,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ZeroTrust => "zero_trust",
+            Self::Acl => "acl",
+            Self::FastSingle => "fast_single",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -178,6 +225,8 @@ pub struct AuthRegistry {
     accounts: Vec<StoredAccount>,
     tenants_by_id: HashMap<TenantId, TenantConfig>,
     limiters: HashMap<TenantId, Mutex<TokenBucket>>,
+    default_tenant: Option<TenantId>,
+    rate_limit_enabled: AtomicBool,
 }
 
 impl AuthRegistry {
@@ -185,6 +234,7 @@ impl AuthRegistry {
         let mut accounts = Vec::new();
         let mut tenants_by_id = HashMap::new();
         let mut limiters = HashMap::new();
+        let default_tenant = configs.first().map(|c| TenantId(c.id));
 
         for cfg in configs {
             let tid = TenantId(cfg.id);
@@ -224,7 +274,17 @@ impl AuthRegistry {
             accounts,
             tenants_by_id,
             limiters,
+            default_tenant,
+            rate_limit_enabled: AtomicBool::new(true),
         }
+    }
+
+    pub fn set_rate_limit_enabled(&self, enabled: bool) {
+        self.rate_limit_enabled.store(enabled, Ordering::Relaxed);
+    }
+
+    pub fn default_tenant(&self) -> Option<TenantId> {
+        self.default_tenant
     }
 
     /// Constant-time credential verification supporting:
@@ -275,7 +335,11 @@ impl AuthRegistry {
             .map(|p| p.tenant)
     }
 
+    #[inline]
     pub fn check_rate_limit(&self, tenant: TenantId) -> Result<(), CoreError> {
+        if !self.rate_limit_enabled.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         if let Some(m) = self.limiters.get(&tenant) {
             let mut bucket = m.lock().map_err(|_| CoreError::RateLimited)?;
             if !bucket.allow() {

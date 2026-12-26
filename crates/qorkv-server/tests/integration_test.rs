@@ -933,3 +933,74 @@ async fn v211_streams_xautoclaim_dlq_idempotency_xtrim_xdel() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn v212_security_modes_fast_single_and_acl() {
+    let dir = std::env::temp_dir().join(format!("qorkv_v212_sec_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let engine = Arc::new(
+        QorkvEngine::new(EngineConfig {
+            shards: 8,
+            disk_dir: dir.clone(),
+            enable_wal: false,
+            tenants: vec![TenantConfig {
+                id: 1,
+                name: "single_app".to_string(),
+                token: "secret-tok".to_string(),
+                ram_limit_bytes: 8 * 1024 * 1024,
+                disk_limit_bytes: 16 * 1024 * 1024,
+                max_qps: 1, // Deliberately tiny QPS limit to prove fast_single & acl bypass rate-limiter mutex
+                encrypt_at_rest: false,
+                encryption_key_hex: None,
+                users: vec![],
+            }],
+        })
+        .unwrap(),
+    );
+
+    // 1. FastSingle mode: zero AUTH required, rate-limiter bypassed
+    engine.set_security_mode(qorkv_core::security::SecurityMode::FastSingle);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(qorkv_server::serve_resp_listener(
+        Arc::clone(&engine),
+        listener,
+    ));
+
+    let mut cli = TcpStream::connect(addr).await.unwrap();
+    let mut buf = [0u8; 1024];
+
+    // Directly execute SET & GET without AUTH!
+    for i in 0..5 {
+        cli.write_all(&resp_cmd(&["SET", &format!("fast:{i}"), "ok"]))
+            .await
+            .unwrap();
+        let n = cli.read(&mut buf).await.unwrap();
+        assert_eq!(&buf[..n], b"+OK\r\n");
+    }
+    cli.write_all(&resp_cmd(&["GET", "fast:4"])).await.unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"$2\r\nok\r\n");
+
+    // 2. Switch to ACL mode: new connection requires AUTH, but still bypasses rate-limit mutex
+    engine.set_security_mode(qorkv_core::security::SecurityMode::Acl);
+    let mut cli2 = TcpStream::connect(addr).await.unwrap();
+    cli2.write_all(&resp_cmd(&["GET", "fast:4"])).await.unwrap();
+    let n = cli2.read(&mut buf).await.unwrap();
+    assert!(String::from_utf8_lossy(&buf[..n]).starts_with("-NOAUTH"));
+
+    cli2.write_all(&resp_cmd(&["AUTH", "single_app", "secret-tok"]))
+        .await
+        .unwrap();
+    let n = cli2.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"+OK\r\n");
+
+    for _ in 0..5 {
+        cli2.write_all(&resp_cmd(&["GET", "fast:4"])).await.unwrap();
+        let n = cli2.read(&mut buf).await.unwrap();
+        assert_eq!(&buf[..n], b"$2\r\nok\r\n");
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

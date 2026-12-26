@@ -303,7 +303,7 @@ where
 {
     let mut buf = BytesMut::with_capacity(65_536);
     let mut write_buf = BytesMut::with_capacity(65_536);
-    let mut authed: Option<AuthPrincipal> = None;
+    let mut authed: Option<AuthPrincipal> = engine.default_fast_single_principal();
     let mut tx_queue: Option<(Vec<Command>, usize)> = None;
 
     loop {
@@ -531,7 +531,7 @@ where
 {
     let mut buf = BytesMut::with_capacity(65_536);
     let mut write_buf = BytesMut::with_capacity(65_536);
-    let mut authed: Option<AuthPrincipal> = None;
+    let mut authed: Option<AuthPrincipal> = engine.default_fast_single_principal();
 
     loop {
         let n = match timeout(
