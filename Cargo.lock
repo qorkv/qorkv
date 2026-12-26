@@ -651,6 +651,7 @@ version = "2.11.0"
 dependencies = [
  "bytes",
  "clap",
+ "lz4_flex",
  "qorkv-core",
  "qorkv-proto",
  "rcgen",

@@ -2,7 +2,7 @@
 
 use clap::Parser;
 use qorkv_core::engine::{EngineConfig, QorkvEngine, DEFAULT_SHARDS};
-use qorkv_core::security::TenantConfig;
+use qorkv_core::security::{SecurityMode, TenantConfig};
 use serde::Deserialize;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -24,10 +24,17 @@ struct Cli {
     /// Optional external PostgreSQL Proxy profile files (.json, .yml, .yaml, or .toml); repeatable
     #[arg(long = "pg-proxy-config")]
     pg_proxy_configs: Vec<PathBuf>,
+    /// Override security profile: zero_trust (default), acl, or fast_single (loopback single-tenant)
+    #[arg(long = "security-mode")]
+    security_mode: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
 struct ServerConfigFile {
+    #[serde(default)]
+    security_mode: SecurityMode,
+    #[serde(default)]
+    allow_public_fast_single: bool,
     #[serde(default = "default_resp_bind")]
     resp_bind: String,
     #[serde(default = "default_binary_bind")]
@@ -94,12 +101,44 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let cli = Cli::parse();
     let cfg = load_server_config(&cli.config)?;
 
+    let effective_mode = match cli.security_mode.as_deref() {
+        Some("fast_single") | Some("fast-single") => SecurityMode::FastSingle,
+        Some("acl") => SecurityMode::Acl,
+        Some("zero_trust") | Some("zero-trust") => SecurityMode::ZeroTrust,
+        Some(other) => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "invalid --security-mode '{other}' (expected: zero_trust, acl, fast_single)"
+                ),
+            )
+            .into());
+        }
+        None => cfg.security_mode,
+    };
+
+    if effective_mode == SecurityMode::FastSingle && !cfg.allow_public_fast_single {
+        let is_loopback = |addr: &str| {
+            addr.starts_with("127.0.0.1:")
+                || addr.starts_with("localhost:")
+                || addr.starts_with("[::1]:")
+        };
+        if !is_loopback(&cfg.resp_bind) || !is_loopback(&cfg.binary_bind) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "security_mode = fast_single refuses non-loopback bind (0.0.0.0) unless allow_public_fast_single = true is explicitly configured",
+            )
+            .into());
+        }
+    }
+
     let engine = Arc::new(QorkvEngine::new(EngineConfig {
         shards: cfg.shards,
         disk_dir: cfg.disk_dir,
         enable_wal: cfg.enable_wal,
         tenants: cfg.tenants,
     })?);
+    engine.set_security_mode(effective_mode);
 
     let tls_acceptor = match &cfg.tls {
         Some(tls_cfg) => Some(
@@ -134,8 +173,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
 
     println!(
-        "QorKV v{} ({}, {}) listening — RESP: {} | Native Binary: {} | Studio UI: http://{}/studio | Metrics: http://{}/metrics",
-        env!("CARGO_PKG_VERSION"), role_label, tls_mode, cfg.resp_bind, cfg.binary_bind, cfg.metrics_bind, cfg.metrics_bind
+        "QorKV v{} ({}, {}, security={}) listening — RESP: {} | Native Binary: {} | Studio UI: http://{}/studio | Metrics: http://{}/metrics",
+        env!("CARGO_PKG_VERSION"), role_label, tls_mode, effective_mode.as_str(), cfg.resp_bind, cfg.binary_bind, cfg.metrics_bind, cfg.metrics_bind
     );
 
     // Background Segcache O(expired_buckets) TTL sweeper (runs every 5s across all tenants)

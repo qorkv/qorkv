@@ -120,6 +120,7 @@ pub enum Command {
     QorReplPull {
         offset: u64,
         limit: usize,
+        compress_lz4: bool,
     },
     QorReplInfo,
     QorDocPut {
@@ -292,6 +293,7 @@ pub enum Command {
         just_id: bool,
         max_delivery: Option<u64>,
         dlq_stream: Option<String>,
+        backoff_base_ms: Option<u64>,
     },
     XClaim {
         stream: String,

@@ -516,12 +516,22 @@ fn parse_args(args: Vec<Vec<u8>>) -> Result<Command, ProtoError> {
             let offset: u64 = as_str(&args[1])?
                 .parse()
                 .map_err(|_| ProtoError::Malformed("invalid QOR.REPL.PULL offset".to_string()))?;
-            let limit: usize = args
-                .get(2)
-                .and_then(|b| std::str::from_utf8(b).ok())
-                .and_then(|s| s.parse::<usize>().ok())
-                .unwrap_or(500);
-            Ok(Command::QorReplPull { offset, limit })
+            let mut limit: usize = 500;
+            let mut compress_lz4 = false;
+            for arg in &args[2..] {
+                if let Ok(s) = std::str::from_utf8(arg) {
+                    if s.eq_ignore_ascii_case("LZ4") {
+                        compress_lz4 = true;
+                    } else if let Ok(n) = s.parse::<usize>() {
+                        limit = n;
+                    }
+                }
+            }
+            Ok(Command::QorReplPull {
+                offset,
+                limit,
+                compress_lz4,
+            })
         }
         "QOR.REPL.INFO" => Ok(Command::QorReplInfo),
         "QOR.DOC.PUT" => {
@@ -1286,6 +1296,7 @@ fn parse_args(args: Vec<Vec<u8>>) -> Result<Command, ProtoError> {
             let mut just_id = false;
             let mut max_delivery = None;
             let mut dlq_stream = None;
+            let mut backoff_base_ms = None;
             while idx < args.len() {
                 let tok = as_str(&args[idx])?;
                 if tok.eq_ignore_ascii_case("COUNT") && idx + 1 < args.len() {
@@ -1304,6 +1315,12 @@ fn parse_args(args: Vec<Vec<u8>>) -> Result<Command, ProtoError> {
                 } else if tok.eq_ignore_ascii_case("DLQ") && idx + 1 < args.len() {
                     dlq_stream = Some(as_str(&args[idx + 1])?);
                     idx += 2;
+                } else if tok.eq_ignore_ascii_case("BACKOFF") && idx + 1 < args.len() {
+                    backoff_base_ms =
+                        Some(as_str(&args[idx + 1])?.parse::<u64>().map_err(|_| {
+                            ProtoError::Malformed("invalid XAUTOCLAIM BACKOFF".to_string())
+                        })?);
+                    idx += 2;
                 } else {
                     return Err(ProtoError::Malformed(format!(
                         "unknown XAUTOCLAIM option: {tok}"
@@ -1320,6 +1337,7 @@ fn parse_args(args: Vec<Vec<u8>>) -> Result<Command, ProtoError> {
                 just_id,
                 max_delivery,
                 dlq_stream,
+                backoff_base_ms,
             })
         }
         "XCLAIM" => {

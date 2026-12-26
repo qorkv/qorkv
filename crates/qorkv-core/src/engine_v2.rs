@@ -601,6 +601,7 @@ impl QorkvEngine {
         count: Option<usize>,
         max_delivery: Option<u64>,
         dlq_stream: Option<&str>,
+        backoff_base_ms: Option<u64>,
     ) -> Result<crate::streams::AutoClaimResult, CoreError> {
         self.ensure_writable()?;
         self.auth.check_rate_limit(tenant)?;
@@ -619,6 +620,7 @@ impl QorkvEngine {
             count,
             max_delivery,
             dlq_stream,
+            backoff_base_ms,
         )
     }
 

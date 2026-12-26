@@ -575,6 +575,7 @@ impl StreamStore {
         count: Option<usize>,
         max_delivery: Option<u64>,
         dlq_stream: Option<&str>,
+        backoff_base_ms: Option<u64>,
     ) -> Result<AutoClaimResult, CoreError> {
         let start_id = StreamId::parse(start)?;
         let lim = count.unwrap_or(100).clamp(1, 1000);
@@ -614,7 +615,14 @@ impl StreamStore {
                     continue;
                 };
                 let idle = now_ms.saturating_sub(pe.delivered_at_ms);
-                if idle < min_idle_ms {
+                let required_idle = if let Some(base) = backoff_base_ms {
+                    let shift = pe.delivery_count.saturating_sub(1).min(16) as u32;
+                    let exp_backoff = base.saturating_mul(1u64 << shift).min(3_600_000);
+                    min_idle_ms.max(exp_backoff)
+                } else {
+                    min_idle_ms
+                };
+                if idle < required_idle {
                     continue;
                 }
 
@@ -906,6 +914,7 @@ mod tests {
                 Some(10),
                 Some(3),
                 None,
+                None,
             )
             .unwrap();
         assert_eq!(claimed.entries.len(), 2);
@@ -919,8 +928,28 @@ mod tests {
             1
         );
 
-        // Delivery 3: worker-3 reclaims p2 and crashes again
+        // Exponential backoff test: delivery_count=2 with BACKOFF 6000ms requires 12,000ms idle
         store.backdate_pending_for_test("payments:webhooks", "billing-workers", &p2, 10_000);
+        let skipped_backoff = store
+            .xautoclaim(
+                "payments:webhooks",
+                "billing-workers",
+                "worker-3",
+                5_000,
+                "0-0",
+                Some(10),
+                Some(3),
+                None,
+                Some(6_000),
+            )
+            .unwrap();
+        assert!(
+            skipped_backoff.entries.is_empty(),
+            "exponential backoff (12s) must defer claim when idle is only 10s"
+        );
+
+        // Delivery 3: after 13s idle, worker-3 reclaims p2 and crashes again
+        store.backdate_pending_for_test("payments:webhooks", "billing-workers", &p2, 13_000);
         let claimed2 = store
             .xautoclaim(
                 "payments:webhooks",
@@ -931,6 +960,7 @@ mod tests {
                 Some(10),
                 Some(3),
                 None,
+                Some(6_000),
             )
             .unwrap();
         assert_eq!(claimed2.entries.len(), 1);
@@ -947,6 +977,7 @@ mod tests {
                 "0-0",
                 Some(10),
                 Some(3),
+                None,
                 None,
             )
             .unwrap();

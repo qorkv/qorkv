@@ -108,6 +108,7 @@ pub struct QorkvEngine {
     pub(crate) replica_offset: AtomicU64,
     pub(crate) disk_dir: PathBuf,
     pub(crate) cluster: RwLock<ClusterState>,
+    pub(crate) security_mode: AtomicU8,
 }
 
 impl QorkvEngine {
@@ -182,6 +183,7 @@ impl QorkvEngine {
             replica_offset: AtomicU64::new(0),
             disk_dir,
             cluster: RwLock::new(ClusterState::default()),
+            security_mode: AtomicU8::new(crate::security::SecurityMode::ZeroTrust.as_u8()),
         };
 
         engine.load_snapshot_if_present()?;
@@ -313,7 +315,36 @@ impl QorkvEngine {
         self.tenants.get(&tid).map(|rt| rt.name.as_str())
     }
 
+    pub fn set_security_mode(&self, mode: crate::security::SecurityMode) {
+        self.security_mode.store(mode.as_u8(), Ordering::Relaxed);
+        self.auth
+            .set_rate_limit_enabled(mode == crate::security::SecurityMode::ZeroTrust);
+    }
+
+    #[inline]
+    pub fn security_mode(&self) -> crate::security::SecurityMode {
+        crate::security::SecurityMode::from_u8(self.security_mode.load(Ordering::Relaxed))
+    }
+
+    /// Returns an auto-bound admin principal for the default tenant when running in
+    /// `SecurityMode::FastSingle`, or `None` in `ZeroTrust` / `Acl` modes.
+    pub fn default_fast_single_principal(&self) -> Option<crate::security::AuthPrincipal> {
+        if self.security_mode() != crate::security::SecurityMode::FastSingle {
+            return None;
+        }
+        let tid = self.auth.default_tenant()?;
+        Some(crate::security::AuthPrincipal {
+            tenant: tid,
+            username: "fast_single".to_string(),
+            role: crate::security::Role::Admin,
+            allowed_prefixes: Vec::new(),
+        })
+    }
+
     pub fn audit_record(&self, tenant_id: u32, username: &str, action: &str, outcome: &str) {
+        if self.security_mode() != crate::security::SecurityMode::ZeroTrust {
+            return;
+        }
         if let Some(audit) = &self.audit {
             let _ = audit.record(tenant_id, username, action, outcome);
         }

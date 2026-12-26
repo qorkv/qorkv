@@ -303,7 +303,7 @@ where
 {
     let mut buf = BytesMut::with_capacity(65_536);
     let mut write_buf = BytesMut::with_capacity(65_536);
-    let mut authed: Option<AuthPrincipal> = None;
+    let mut authed: Option<AuthPrincipal> = engine.default_fast_single_principal();
     let mut tx_queue: Option<(Vec<Command>, usize)> = None;
 
     loop {
@@ -531,7 +531,7 @@ where
 {
     let mut buf = BytesMut::with_capacity(65_536);
     let mut write_buf = BytesMut::with_capacity(65_536);
-    let mut authed: Option<AuthPrincipal> = None;
+    let mut authed: Option<AuthPrincipal> = engine.default_fast_single_principal();
 
     loop {
         let n = match timeout(
@@ -969,12 +969,40 @@ fn execute_command_with_broker(
                         Err(e) => Reply::Error(format!("ERR {e}")),
                     }
                 }
-                Command::QorReplPull { offset, limit } => {
+                Command::QorReplPull {
+                    offset,
+                    limit,
+                    compress_lz4,
+                } => {
                     if let Some(err) = check_rbac(principal, Permission::Ops, &[]) {
                         engine.audit_record(tid.0, &principal.username, "QOR.REPL.PULL", "NOPERM");
                         return err;
                     }
                     let (mut new_offset, events) = engine.repl_pull_for_tenant(tid, offset, limit);
+                    if compress_lz4 {
+                        let mut raw_batch = Vec::new();
+                        let mut count = 0u32;
+                        for ev in events {
+                            if let Ok(encoded) = rmp_serde::to_vec(&ev) {
+                                if raw_batch.len().saturating_add(encoded.len() + 4)
+                                    > 8 * 1024 * 1024
+                                {
+                                    break;
+                                }
+                                raw_batch.extend_from_slice(&(encoded.len() as u32).to_le_bytes());
+                                raw_batch.extend_from_slice(&encoded);
+                                new_offset = ev.seq;
+                                count = count.saturating_add(1);
+                            }
+                        }
+                        let compressed = lz4_flex::compress_prepend_size(&raw_batch);
+                        return Reply::Array(vec![
+                            Reply::Integer(new_offset as i64),
+                            Reply::Bulk(b"LZ4".to_vec()),
+                            Reply::Integer(count as i64),
+                            Reply::Bulk(compressed),
+                        ]);
+                    }
                     let mut out = Vec::with_capacity(events.len() + 1);
                     out.push(Reply::Integer(new_offset as i64));
                     let mut total_bytes = 0usize;
@@ -1558,6 +1586,7 @@ fn execute_command_with_broker(
                     just_id,
                     max_delivery,
                     dlq_stream,
+                    backoff_base_ms,
                 } => {
                     if let Some(err) = check_rbac(principal, Permission::Write, &[&stream]) {
                         return err;
@@ -1578,8 +1607,27 @@ fn execute_command_with_broker(
                         count,
                         max_delivery,
                         dlq_stream.as_deref(),
+                        backoff_base_ms,
                     ) {
                         Ok(res) => {
+                            // NATS JetStream-inspired real-time DLQ Advisory Event over Pub/Sub
+                            if !res.dead_lettered_ids.is_empty() {
+                                if let Some(b) = broker {
+                                    let target_dlq = dlq_stream
+                                        .clone()
+                                        .unwrap_or_else(|| format!("{stream}:dlq"));
+                                    let ch = format!("__qorkv__:advisory:dlq:{stream}");
+                                    let payload = serde_json::json!({
+                                        "event": "dlq.quarantined",
+                                        "stream": stream,
+                                        "group": group,
+                                        "dlq_stream": target_dlq,
+                                        "ids": res.dead_lettered_ids,
+                                    })
+                                    .to_string();
+                                    let _ = b.publish(tid, &ch, payload.into_bytes());
+                                }
+                            }
                             let entries_reply = if just_id {
                                 res.entries
                                     .into_iter()
