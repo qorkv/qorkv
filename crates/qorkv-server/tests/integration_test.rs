@@ -685,3 +685,231 @@ async fn v12_native_vector_search_cosine_topk() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn resp_cmd(parts: &[&str]) -> Vec<u8> {
+    let mut out = format!("*{}\r\n", parts.len()).into_bytes();
+    for p in parts {
+        out.extend_from_slice(format!("${}\r\n{}\r\n", p.len(), p).as_bytes());
+    }
+    out
+}
+
+#[tokio::test]
+async fn v211_streams_xautoclaim_dlq_idempotency_xtrim_xdel() {
+    let dir = std::env::temp_dir().join(format!("qorkv_v211_streams_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let engine = Arc::new(
+        QorkvEngine::new(EngineConfig {
+            shards: 8,
+            disk_dir: dir.clone(),
+            enable_wal: false,
+            tenants: vec![TenantConfig {
+                id: 1,
+                name: "tenant_a".to_string(),
+                token: "tok-a".to_string(),
+                ram_limit_bytes: 8 * 1024 * 1024,
+                disk_limit_bytes: 16 * 1024 * 1024,
+                max_qps: 50_000,
+                encrypt_at_rest: false,
+                encryption_key_hex: None,
+                users: vec![],
+            }],
+        })
+        .unwrap(),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(qorkv_server::serve_resp_listener(
+        Arc::clone(&engine),
+        listener,
+    ));
+
+    let mut cli = TcpStream::connect(addr).await.unwrap();
+    let mut buf = [0u8; 4096];
+
+    cli.write_all(&resp_cmd(&["AUTH", "tenant_a", "tok-a"]))
+        .await
+        .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"+OK\r\n");
+
+    // 1. Atomic Idempotent XADD (duplicate webhook retry returns exact same StreamId)
+    cli.write_all(&resp_cmd(&[
+        "XADD",
+        "payments:wh",
+        "IDEMP",
+        "evt_pay_42",
+        "TTL",
+        "3600",
+        "*",
+        "order",
+        "ORD-42",
+        "amount",
+        "299.90",
+    ]))
+    .await
+    .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    let first_reply = String::from_utf8_lossy(&buf[..n]).to_string();
+    assert!(first_reply.starts_with('$'));
+
+    cli.write_all(&resp_cmd(&[
+        "XADD",
+        "payments:wh",
+        "IDEMP",
+        "evt_pay_42",
+        "TTL",
+        "3600",
+        "*",
+        "order",
+        "ORD-42",
+        "amount",
+        "299.90",
+    ]))
+    .await
+    .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    let dup_reply = String::from_utf8_lossy(&buf[..n]).to_string();
+    assert_eq!(
+        first_reply, dup_reply,
+        "duplicate webhook must return same ID"
+    );
+
+    cli.write_all(&resp_cmd(&["XLEN", "payments:wh"]))
+        .await
+        .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b":1\r\n");
+
+    // Extract first stream id from bulk string "$len\r\n<id>\r\n"
+    let first_id = first_reply.lines().nth(1).unwrap().to_string();
+
+    // 2. Consumer Group + Worker-1 reads and crashes before XACK
+    cli.write_all(&resp_cmd(&[
+        "XGROUP",
+        "CREATE",
+        "payments:wh",
+        "billing",
+        "0",
+    ]))
+    .await
+    .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b"+OK\r\n");
+
+    cli.write_all(&resp_cmd(&[
+        "XREADGROUP",
+        "GROUP",
+        "billing",
+        "worker-1",
+        "COUNT",
+        "10",
+        "STREAMS",
+        "payments:wh",
+        ">",
+    ]))
+    .await
+    .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    let rg = String::from_utf8_lossy(&buf[..n]);
+    assert!(rg.contains("ORD-42"));
+
+    // 3. XPENDING summary & detail show 1 pending entry on worker-1
+    cli.write_all(&resp_cmd(&["XPENDING", "payments:wh", "billing"]))
+        .await
+        .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    let pend = String::from_utf8_lossy(&buf[..n]);
+    assert!(pend.contains(":1\r\n"));
+    assert!(pend.contains("worker-1"));
+
+    cli.write_all(&resp_cmd(&[
+        "XPENDING",
+        "payments:wh",
+        "billing",
+        "-",
+        "+",
+        "10",
+        "worker-1",
+    ]))
+    .await
+    .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    let pend_det = String::from_utf8_lossy(&buf[..n]);
+    assert!(pend_det.contains(&first_id));
+    assert!(pend_det.contains("worker-1"));
+
+    // 4. Worker-2 takes over via XAUTOCLAIM (min-idle=0ms for deterministic test, MAXDELIVERY=2)
+    cli.write_all(&resp_cmd(&[
+        "XAUTOCLAIM",
+        "payments:wh",
+        "billing",
+        "worker-2",
+        "0",
+        "0-0",
+        "COUNT",
+        "10",
+        "MAXDELIVERY",
+        "2",
+    ]))
+    .await
+    .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    let ac1 = String::from_utf8_lossy(&buf[..n]);
+    assert!(ac1.contains(&first_id));
+    assert!(ac1.contains("ORD-42"));
+
+    // 5. Delivery count is now 2 >= MAXDELIVERY(2): next XAUTOCLAIM quarantines to payments:wh:dlq
+    cli.write_all(&resp_cmd(&[
+        "XAUTOCLAIM",
+        "payments:wh",
+        "billing",
+        "worker-3",
+        "0",
+        "0-0",
+        "COUNT",
+        "10",
+        "MAXDELIVERY",
+        "2",
+    ]))
+    .await
+    .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    let ac2 = String::from_utf8_lossy(&buf[..n]);
+    assert!(
+        ac2.contains(&first_id),
+        "DLQ'd ID should appear in deleted/dead-lettered array"
+    );
+
+    cli.write_all(&resp_cmd(&["XLEN", "payments:wh:dlq"]))
+        .await
+        .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b":1\r\n");
+
+    // 6. XTRIM & XDEL
+    cli.write_all(&resp_cmd(&["XADD", "payments:wh", "*", "k", "v2"]))
+        .await
+        .unwrap();
+    let _ = cli.read(&mut buf).await.unwrap();
+    cli.write_all(&resp_cmd(&["XADD", "payments:wh", "*", "k", "v3"]))
+        .await
+        .unwrap();
+    let _ = cli.read(&mut buf).await.unwrap();
+
+    cli.write_all(&resp_cmd(&["XTRIM", "payments:wh", "MAXLEN", "~", "2"]))
+        .await
+        .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b":1\r\n");
+
+    cli.write_all(&resp_cmd(&["XDEL", "payments:wh", &first_id]))
+        .await
+        .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b":0\r\n"); // first_id was already trimmed
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

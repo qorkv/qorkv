@@ -1335,11 +1335,20 @@ fn execute_command_with_broker(
                     id,
                     fields,
                     maxlen,
+                    idempotency_key,
+                    idempotency_ttl_secs,
                 } => {
                     if let Some(err) = check_rbac(principal, Permission::Write, &[&stream]) {
                         return err;
                     }
-                    match engine.xadd(tid, &stream, &id, fields, maxlen) {
+                    let idemp = idempotency_key.as_deref().map(|k| {
+                        (
+                            k,
+                            idempotency_ttl_secs
+                                .unwrap_or(qorkv_core::streams::DEFAULT_IDEMPOTENCY_TTL_SECS),
+                        )
+                    });
+                    match engine.xadd_with_idempotency(tid, &stream, &id, fields, maxlen, idemp) {
                         Ok(new_id) => Reply::Bulk(new_id.into_bytes()),
                         Err(e) => Reply::Error(format!("ERR {e}")),
                     }
@@ -1349,6 +1358,38 @@ fn execute_command_with_broker(
                         return err;
                     }
                     match engine.xlen(tid, &stream) {
+                        Ok(n) => Reply::Integer(n as i64),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::XTrim {
+                    stream,
+                    maxlen,
+                    minid,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&stream]) {
+                        return err;
+                    }
+                    let strat = if let Some(cap) = maxlen {
+                        Ok(qorkv_core::streams::TrimStrategy::MaxLen(cap))
+                    } else if let Some(raw_min) = minid {
+                        qorkv_core::streams::StreamId::parse(&raw_min)
+                            .map(qorkv_core::streams::TrimStrategy::MinId)
+                    } else {
+                        Err(qorkv_core::CoreError::Codec(
+                            "XTRIM requires MAXLEN or MINID".into(),
+                        ))
+                    };
+                    match strat.and_then(|s| engine.xtrim(tid, &stream, s)) {
+                        Ok(n) => Reply::Integer(n as i64),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::XDel { stream, ids } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&stream]) {
+                        return err;
+                    }
+                    match engine.xdel(tid, &stream, &ids) {
                         Ok(n) => Reply::Integer(n as i64),
                         Err(e) => Reply::Error(format!("ERR {e}")),
                     }
@@ -1443,6 +1484,163 @@ fn execute_command_with_broker(
                     }
                     match engine.xack(tid, &stream, &group, &ids) {
                         Ok(n) => Reply::Integer(n as i64),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::XPending {
+                    stream,
+                    group,
+                    start,
+                    end,
+                    count,
+                    consumer,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&stream]) {
+                        return err;
+                    }
+                    if let (Some(s), Some(e), Some(c)) = (start, end, count) {
+                        match engine.xpending_detail(
+                            tid,
+                            &stream,
+                            &group,
+                            &s,
+                            &e,
+                            c,
+                            consumer.as_deref(),
+                        ) {
+                            Ok(rows) => Reply::Array(
+                                rows.into_iter()
+                                    .map(|r| {
+                                        Reply::Array(vec![
+                                            Reply::Bulk(r.id.into_bytes()),
+                                            Reply::Bulk(r.consumer.into_bytes()),
+                                            Reply::Integer(r.idle_ms as i64),
+                                            Reply::Integer(r.delivery_count as i64),
+                                        ])
+                                    })
+                                    .collect(),
+                            ),
+                            Err(e) => Reply::Error(format!("ERR {e}")),
+                        }
+                    } else {
+                        match engine.xpending_summary(tid, &stream, &group) {
+                            Ok(sum) => Reply::Array(vec![
+                                Reply::Integer(sum.total as i64),
+                                sum.min_id
+                                    .map(|v| Reply::Bulk(v.into_bytes()))
+                                    .unwrap_or(Reply::Nil),
+                                sum.max_id
+                                    .map(|v| Reply::Bulk(v.into_bytes()))
+                                    .unwrap_or(Reply::Nil),
+                                Reply::Array(
+                                    sum.consumers
+                                        .into_iter()
+                                        .map(|(c, n)| {
+                                            Reply::Array(vec![
+                                                Reply::Bulk(c.into_bytes()),
+                                                Reply::Bulk(n.to_string().into_bytes()),
+                                            ])
+                                        })
+                                        .collect(),
+                                ),
+                            ]),
+                            Err(e) => Reply::Error(format!("ERR {e}")),
+                        }
+                    }
+                }
+                Command::XAutoClaim {
+                    stream,
+                    group,
+                    consumer,
+                    min_idle_ms,
+                    start,
+                    count,
+                    just_id,
+                    max_delivery,
+                    dlq_stream,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&stream]) {
+                        return err;
+                    }
+                    if let Some(ref dlq) = dlq_stream {
+                        if let Some(err) = check_rbac(principal, Permission::Write, &[dlq.as_str()])
+                        {
+                            return err;
+                        }
+                    }
+                    match engine.xautoclaim(
+                        tid,
+                        &stream,
+                        &group,
+                        &consumer,
+                        min_idle_ms,
+                        &start,
+                        count,
+                        max_delivery,
+                        dlq_stream.as_deref(),
+                    ) {
+                        Ok(res) => {
+                            let entries_reply = if just_id {
+                                res.entries
+                                    .into_iter()
+                                    .map(|e| Reply::Bulk(e.id.format().into_bytes()))
+                                    .collect()
+                            } else {
+                                res.entries.into_iter().map(stream_entry_to_reply).collect()
+                            };
+                            let mut deleted = res.deleted_ids;
+                            deleted.extend(res.dead_lettered_ids);
+                            Reply::Array(vec![
+                                Reply::Bulk(res.next_start_id.into_bytes()),
+                                Reply::Array(entries_reply),
+                                Reply::Array(
+                                    deleted
+                                        .into_iter()
+                                        .map(|id| Reply::Bulk(id.into_bytes()))
+                                        .collect(),
+                                ),
+                            ])
+                        }
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::XClaim {
+                    stream,
+                    group,
+                    consumer,
+                    min_idle_ms,
+                    ids,
+                    force,
+                    just_id,
+                    retry_count,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&stream]) {
+                        return err;
+                    }
+                    match engine.xclaim(
+                        tid,
+                        &stream,
+                        &group,
+                        &consumer,
+                        min_idle_ms,
+                        &ids,
+                        force,
+                        retry_count,
+                    ) {
+                        Ok(entries) => {
+                            if just_id {
+                                Reply::Array(
+                                    entries
+                                        .into_iter()
+                                        .map(|e| Reply::Bulk(e.id.format().into_bytes()))
+                                        .collect(),
+                                )
+                            } else {
+                                Reply::Array(
+                                    entries.into_iter().map(stream_entry_to_reply).collect(),
+                                )
+                            }
+                        }
                         Err(e) => Reply::Error(format!("ERR {e}")),
                     }
                 }

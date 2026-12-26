@@ -995,27 +995,49 @@ fn parse_args(args: Vec<Vec<u8>>) -> Result<Command, ProtoError> {
             })
         }
         "XADD" => {
-            // XADD key [MAXLEN [~] n] id field value [field value ...]
+            // XADD key [MAXLEN [~|=] n] [IDEMP key [TTL secs]] id field value [field value ...]
             if args.len() < 5 {
                 return Err(ProtoError::WrongArity("XADD".to_string()));
             }
             let stream = as_str(&args[1])?;
             let mut idx = 2;
             let mut maxlen = None;
-            if idx < args.len() && as_str(&args[idx])?.eq_ignore_ascii_case("MAXLEN") {
-                idx += 1;
-                if idx < args.len() && (as_str(&args[idx])? == "~" || as_str(&args[idx])? == "=") {
+            let mut idempotency_key = None;
+            let mut idempotency_ttl_secs = None;
+            while idx < args.len() {
+                let tok = as_str(&args[idx])?;
+                if tok.eq_ignore_ascii_case("MAXLEN") {
                     idx += 1;
+                    if idx < args.len()
+                        && (as_str(&args[idx])? == "~" || as_str(&args[idx])? == "=")
+                    {
+                        idx += 1;
+                    }
+                    if idx >= args.len() {
+                        return Err(ProtoError::WrongArity("XADD".to_string()));
+                    }
+                    maxlen =
+                        Some(as_str(&args[idx])?.parse::<usize>().map_err(|_| {
+                            ProtoError::Malformed("invalid XADD MAXLEN".to_string())
+                        })?);
+                    idx += 1;
+                } else if tok.eq_ignore_ascii_case("IDEMP") {
+                    idx += 1;
+                    if idx >= args.len() {
+                        return Err(ProtoError::WrongArity("XADD".to_string()));
+                    }
+                    idempotency_key = Some(as_str(&args[idx])?);
+                    idx += 1;
+                    if idx + 1 < args.len() && as_str(&args[idx])?.eq_ignore_ascii_case("TTL") {
+                        idempotency_ttl_secs =
+                            Some(as_str(&args[idx + 1])?.parse::<u64>().map_err(|_| {
+                                ProtoError::Malformed("invalid XADD IDEMP TTL".to_string())
+                            })?);
+                        idx += 2;
+                    }
+                } else {
+                    break;
                 }
-                if idx >= args.len() {
-                    return Err(ProtoError::WrongArity("XADD".to_string()));
-                }
-                maxlen = Some(
-                    as_str(&args[idx])?
-                        .parse::<usize>()
-                        .map_err(|_| ProtoError::Malformed("invalid XADD MAXLEN".to_string()))?,
-                );
-                idx += 1;
             }
             if idx >= args.len() {
                 return Err(ProtoError::WrongArity("XADD".to_string()));
@@ -1036,6 +1058,8 @@ fn parse_args(args: Vec<Vec<u8>>) -> Result<Command, ProtoError> {
                 id,
                 fields,
                 maxlen,
+                idempotency_key,
+                idempotency_ttl_secs,
             })
         }
         "XLEN" => {
@@ -1045,6 +1069,52 @@ fn parse_args(args: Vec<Vec<u8>>) -> Result<Command, ProtoError> {
             Ok(Command::XLen {
                 stream: as_str(&args[1])?,
             })
+        }
+        "XTRIM" => {
+            // XTRIM key MAXLEN|MINID [~|=] threshold
+            if args.len() < 4 {
+                return Err(ProtoError::WrongArity("XTRIM".to_string()));
+            }
+            let stream = as_str(&args[1])?;
+            let mode = as_str(&args[2])?;
+            let mut idx = 3;
+            if idx < args.len() && (as_str(&args[idx])? == "~" || as_str(&args[idx])? == "=") {
+                idx += 1;
+            }
+            if idx >= args.len() {
+                return Err(ProtoError::WrongArity("XTRIM".to_string()));
+            }
+            if mode.eq_ignore_ascii_case("MAXLEN") {
+                let n = as_str(&args[idx])?
+                    .parse::<usize>()
+                    .map_err(|_| ProtoError::Malformed("invalid XTRIM MAXLEN".to_string()))?;
+                Ok(Command::XTrim {
+                    stream,
+                    maxlen: Some(n),
+                    minid: None,
+                })
+            } else if mode.eq_ignore_ascii_case("MINID") {
+                Ok(Command::XTrim {
+                    stream,
+                    maxlen: None,
+                    minid: Some(as_str(&args[idx])?),
+                })
+            } else {
+                Err(ProtoError::Malformed(
+                    "XTRIM requires MAXLEN or MINID".to_string(),
+                ))
+            }
+        }
+        "XDEL" => {
+            if args.len() < 3 {
+                return Err(ProtoError::WrongArity("XDEL".to_string()));
+            }
+            let stream = as_str(&args[1])?;
+            let mut ids = Vec::with_capacity(args.len() - 2);
+            for a in &args[2..] {
+                ids.push(as_str(a)?);
+            }
+            Ok(Command::XDel { stream, ids })
         }
         "XRANGE" => {
             if args.len() < 4 {
@@ -1157,6 +1227,148 @@ fn parse_args(args: Vec<Vec<u8>>) -> Result<Command, ProtoError> {
                 ids.push(as_str(a)?);
             }
             Ok(Command::XAck { stream, group, ids })
+        }
+        "XPENDING" => {
+            // XPENDING key group [start end count [consumer]]
+            if args.len() < 3 {
+                return Err(ProtoError::WrongArity("XPENDING".to_string()));
+            }
+            let stream = as_str(&args[1])?;
+            let group = as_str(&args[2])?;
+            if args.len() == 3 {
+                return Ok(Command::XPending {
+                    stream,
+                    group,
+                    start: None,
+                    end: None,
+                    count: None,
+                    consumer: None,
+                });
+            }
+            if args.len() < 6 {
+                return Err(ProtoError::WrongArity("XPENDING".to_string()));
+            }
+            let start = Some(as_str(&args[3])?);
+            let end = Some(as_str(&args[4])?);
+            let count = Some(
+                as_str(&args[5])?
+                    .parse::<usize>()
+                    .map_err(|_| ProtoError::Malformed("invalid XPENDING count".to_string()))?,
+            );
+            let consumer = if args.len() >= 7 {
+                Some(as_str(&args[6])?)
+            } else {
+                None
+            };
+            Ok(Command::XPending {
+                stream,
+                group,
+                start,
+                end,
+                count,
+                consumer,
+            })
+        }
+        "XAUTOCLAIM" => {
+            // XAUTOCLAIM key group consumer min-idle-time start [COUNT n] [JUSTID] [MAXDELIVERY n [DLQ stream]]
+            if args.len() < 6 {
+                return Err(ProtoError::WrongArity("XAUTOCLAIM".to_string()));
+            }
+            let stream = as_str(&args[1])?;
+            let group = as_str(&args[2])?;
+            let consumer = as_str(&args[3])?;
+            let min_idle_ms = as_str(&args[4])?.parse::<u64>().map_err(|_| {
+                ProtoError::Malformed("invalid XAUTOCLAIM min-idle-time".to_string())
+            })?;
+            let start = as_str(&args[5])?;
+            let mut idx = 6;
+            let mut count = None;
+            let mut just_id = false;
+            let mut max_delivery = None;
+            let mut dlq_stream = None;
+            while idx < args.len() {
+                let tok = as_str(&args[idx])?;
+                if tok.eq_ignore_ascii_case("COUNT") && idx + 1 < args.len() {
+                    count = Some(as_str(&args[idx + 1])?.parse::<usize>().map_err(|_| {
+                        ProtoError::Malformed("invalid XAUTOCLAIM COUNT".to_string())
+                    })?);
+                    idx += 2;
+                } else if tok.eq_ignore_ascii_case("JUSTID") {
+                    just_id = true;
+                    idx += 1;
+                } else if tok.eq_ignore_ascii_case("MAXDELIVERY") && idx + 1 < args.len() {
+                    max_delivery = Some(as_str(&args[idx + 1])?.parse::<u64>().map_err(|_| {
+                        ProtoError::Malformed("invalid XAUTOCLAIM MAXDELIVERY".to_string())
+                    })?);
+                    idx += 2;
+                } else if tok.eq_ignore_ascii_case("DLQ") && idx + 1 < args.len() {
+                    dlq_stream = Some(as_str(&args[idx + 1])?);
+                    idx += 2;
+                } else {
+                    return Err(ProtoError::Malformed(format!(
+                        "unknown XAUTOCLAIM option: {tok}"
+                    )));
+                }
+            }
+            Ok(Command::XAutoClaim {
+                stream,
+                group,
+                consumer,
+                min_idle_ms,
+                start,
+                count,
+                just_id,
+                max_delivery,
+                dlq_stream,
+            })
+        }
+        "XCLAIM" => {
+            // XCLAIM key group consumer min-idle-time id [id ...] [RETRYCOUNT n] [FORCE] [JUSTID]
+            if args.len() < 6 {
+                return Err(ProtoError::WrongArity("XCLAIM".to_string()));
+            }
+            let stream = as_str(&args[1])?;
+            let group = as_str(&args[2])?;
+            let consumer = as_str(&args[3])?;
+            let min_idle_ms = as_str(&args[4])?
+                .parse::<u64>()
+                .map_err(|_| ProtoError::Malformed("invalid XCLAIM min-idle-time".to_string()))?;
+            let mut idx = 5;
+            let mut ids = Vec::new();
+            let mut force = false;
+            let mut just_id = false;
+            let mut retry_count = None;
+            while idx < args.len() {
+                let tok = as_str(&args[idx])?;
+                if tok.eq_ignore_ascii_case("FORCE") {
+                    force = true;
+                    idx += 1;
+                } else if tok.eq_ignore_ascii_case("JUSTID") {
+                    just_id = true;
+                    idx += 1;
+                } else if tok.eq_ignore_ascii_case("RETRYCOUNT") && idx + 1 < args.len() {
+                    retry_count = Some(as_str(&args[idx + 1])?.parse::<u64>().map_err(|_| {
+                        ProtoError::Malformed("invalid XCLAIM RETRYCOUNT".to_string())
+                    })?);
+                    idx += 2;
+                } else {
+                    ids.push(tok);
+                    idx += 1;
+                }
+            }
+            if ids.is_empty() {
+                return Err(ProtoError::WrongArity("XCLAIM".to_string()));
+            }
+            Ok(Command::XClaim {
+                stream,
+                group,
+                consumer,
+                min_idle_ms,
+                ids,
+                force,
+                just_id,
+                retry_count,
+            })
         }
         "CLIENT" => {
             // CLIENT TRACKING ON|OFF [PREFIX p]
