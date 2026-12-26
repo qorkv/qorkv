@@ -679,7 +679,7 @@ pub(crate) fn execute_command(
     execute_command_with_broker(engine, None, authed, cmd)
 }
 
-fn execute_command_with_broker(
+pub(crate) fn execute_command_with_broker(
     engine: &QorkvEngine,
     broker: Option<&PubSubBroker>,
     authed: &mut Option<AuthPrincipal>,
@@ -2022,6 +2022,52 @@ fn execute_command_with_broker(
                     }
                     match engine.mem_forget(tid, &agent_id, &mem_id) {
                         Ok(deleted) => Reply::Integer(if deleted { 1 } else { 0 }),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorPathSet { ns, path, value } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&ns]) {
+                        return err;
+                    }
+                    match engine.path_set(tid, &ns, &path, value) {
+                        Ok(is_new) => Reply::Integer(if is_new { 1 } else { 0 }),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorPathMatch { ns, query_path } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&ns]) {
+                        return err;
+                    }
+                    match engine.path_match(tid, &ns, &query_path) {
+                        Ok(Some((matched, val))) => {
+                            Reply::Array(vec![Reply::Bulk(matched.into_bytes()), Reply::Bulk(val)])
+                        }
+                        Ok(None) => Reply::Nil,
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorPathPrefix { ns, prefix, limit } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&ns]) {
+                        return err;
+                    }
+                    match engine.path_prefix(tid, &ns, &prefix, limit) {
+                        Ok(items) => Reply::Array(
+                            items
+                                .into_iter()
+                                .map(|(p, v)| {
+                                    Reply::Array(vec![Reply::Bulk(p.into_bytes()), Reply::Bulk(v)])
+                                })
+                                .collect(),
+                        ),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorPathDel { ns, path } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&ns]) {
+                        return err;
+                    }
+                    match engine.path_del(tid, &ns, &path) {
+                        Ok(removed) => Reply::Integer(if removed { 1 } else { 0 }),
                         Err(e) => Reply::Error(format!("ERR {e}")),
                     }
                 }

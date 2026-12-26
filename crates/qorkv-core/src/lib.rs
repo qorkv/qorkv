@@ -19,6 +19,7 @@ pub mod inline_key;
 pub mod json_path;
 pub mod locks;
 pub mod metrics;
+pub mod path_hash;
 pub mod queue;
 pub mod ratelimit;
 pub mod replication;

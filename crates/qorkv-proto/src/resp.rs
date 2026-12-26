@@ -2130,6 +2130,50 @@ fn parse_args(args: Vec<Vec<u8>>) -> Result<Command, ProtoError> {
                 mem_id: as_str(&args[2])?,
             })
         }
+        "QOR.PATH.SET" => {
+            if args.len() != 4 {
+                return Err(ProtoError::WrongArity("QOR.PATH.SET".to_string()));
+            }
+            Ok(Command::QorPathSet {
+                ns: as_str(&args[1])?,
+                path: as_str(&args[2])?,
+                value: args[3].clone(),
+            })
+        }
+        "QOR.PATH.MATCH" => {
+            if args.len() != 3 {
+                return Err(ProtoError::WrongArity("QOR.PATH.MATCH".to_string()));
+            }
+            Ok(Command::QorPathMatch {
+                ns: as_str(&args[1])?,
+                query_path: as_str(&args[2])?,
+            })
+        }
+        "QOR.PATH.PREFIX" => {
+            // QOR.PATH.PREFIX ns prefix [LIMIT k]
+            if args.len() < 3 {
+                return Err(ProtoError::WrongArity("QOR.PATH.PREFIX".to_string()));
+            }
+            let ns = as_str(&args[1])?;
+            let prefix = as_str(&args[2])?;
+            let limit = if args.len() >= 5 && as_str(&args[3])?.eq_ignore_ascii_case("LIMIT") {
+                as_str(&args[4])?.parse::<usize>().unwrap_or(20)
+            } else if args.len() >= 4 {
+                as_str(&args[3])?.parse::<usize>().unwrap_or(20)
+            } else {
+                20
+            };
+            Ok(Command::QorPathPrefix { ns, prefix, limit })
+        }
+        "QOR.PATH.DEL" => {
+            if args.len() != 3 {
+                return Err(ProtoError::WrongArity("QOR.PATH.DEL".to_string()));
+            }
+            Ok(Command::QorPathDel {
+                ns: as_str(&args[1])?,
+                path: as_str(&args[2])?,
+            })
+        }
         "JSON.GET" => {
             if args.len() < 2 || args.len() > 3 {
                 return Err(ProtoError::WrongArity("JSON.GET".to_string()));

@@ -540,6 +540,24 @@ pub enum Command {
         agent_id: String,
         mem_id: String,
     },
+    QorPathSet {
+        ns: String,
+        path: String,
+        value: Vec<u8>,
+    },
+    QorPathMatch {
+        ns: String,
+        query_path: String,
+    },
+    QorPathPrefix {
+        ns: String,
+        prefix: String,
+        limit: usize,
+    },
+    QorPathDel {
+        ns: String,
+        path: String,
+    },
     LPush {
         key: String,
         values: Vec<Vec<u8>>,

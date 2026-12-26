@@ -198,6 +198,66 @@ pub async fn handle_http_connection(
                 ),
             }
         }
+        ("POST", "/api/v1/cmd") => match authenticate_http(&engine, &guard, peer_ip, &headers) {
+            Ok(principal) => match serde_json::from_str::<Vec<String>>(body.trim()) {
+                Ok(parts) if !parts.is_empty() => {
+                    match exec_http_rest_command(&engine, &principal, &parts) {
+                        Ok(val) => (
+                            "200 OK",
+                            "application/json",
+                            json!({ "ok": true, "result": val }).to_string(),
+                        ),
+                        Err(msg) => (
+                            "400 Bad Request",
+                            "application/json",
+                            json!({ "ok": false, "error": msg }).to_string(),
+                        ),
+                    }
+                }
+                _ => (
+                    "400 Bad Request",
+                    "application/json",
+                    json!({ "ok": false, "error": "expected non-empty JSON string array, e.g. [\"GET\",\"mykey\"]" })
+                        .to_string(),
+                ),
+            },
+            Err((code, msg)) => (
+                code,
+                "application/json",
+                json!({ "ok": false, "error": msg }).to_string(),
+            ),
+        },
+        ("POST", "/api/v1/pipeline") => {
+            match authenticate_http(&engine, &guard, peer_ip, &headers) {
+                Ok(principal) => match serde_json::from_str::<Vec<Vec<String>>>(body.trim()) {
+                    Ok(batch) if !batch.is_empty() && batch.len() <= 100 => {
+                        let mut results = Vec::with_capacity(batch.len());
+                        for parts in &batch {
+                            match exec_http_rest_command(&engine, &principal, parts) {
+                                Ok(v) => results.push(json!({ "result": v })),
+                                Err(e) => results.push(json!({ "error": e })),
+                            }
+                        }
+                        (
+                            "200 OK",
+                            "application/json",
+                            json!({ "ok": true, "results": results }).to_string(),
+                        )
+                    }
+                    _ => (
+                        "400 Bad Request",
+                        "application/json",
+                        json!({ "ok": false, "error": "expected JSON array of 1..=100 command arrays" })
+                            .to_string(),
+                    ),
+                },
+                Err((code, msg)) => (
+                    code,
+                    "application/json",
+                    json!({ "ok": false, "error": msg }).to_string(),
+                ),
+            }
+        }
         ("GET", "/api/v1/proxies") => match authenticate_http(&engine, &guard, peer_ip, &headers) {
             Ok(principal) if !principal.can_run(Permission::Read) => (
                 "403 Forbidden",
@@ -731,5 +791,56 @@ fn handle_mcp_jsonrpc(
             "id": id,
             "error": { "code": -32601, "message": format!("Method not found: {method}") }
         }),
+    }
+}
+
+/// Upstash/Momento-compatible Serverless HTTP REST command executor.
+/// Converts a JSON string array (`["SET", "k", "v"]`) into a RESP command, enforces
+/// the authenticated HTTP `AuthPrincipal`'s RBAC/prefix rules, and returns JSON.
+fn exec_http_rest_command(
+    engine: &QorkvEngine,
+    principal: &AuthPrincipal,
+    parts: &[String],
+) -> Result<serde_json::Value, String> {
+    if parts.is_empty() {
+        return Err("empty command".to_string());
+    }
+    let cmd_upper = parts[0].to_ascii_uppercase();
+    if matches!(
+        cmd_upper.as_str(),
+        "AUTH" | "SUBSCRIBE" | "MULTI" | "EXEC" | "DISCARD"
+    ) {
+        return Err(format!(
+            "command '{cmd_upper}' is not allowed over HTTP REST"
+        ));
+    }
+    let mut frame = bytes::BytesMut::new();
+    frame.extend_from_slice(format!("*{}\r\n", parts.len()).as_bytes());
+    for p in parts {
+        frame.extend_from_slice(format!("${}\r\n{}\r\n", p.len(), p).as_bytes());
+    }
+    let cmd = qorkv_proto::resp::try_parse_command(&mut frame, 1024 * 1024)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "incomplete command frame".to_string())?;
+    let mut authed = Some(principal.clone());
+    let reply = crate::execute_command_with_broker(engine, None, &mut authed, cmd);
+    match reply {
+        qorkv_proto::Reply::Error(e) => Err(e),
+        other => Ok(reply_to_json(other)),
+    }
+}
+
+fn reply_to_json(reply: qorkv_proto::Reply) -> serde_json::Value {
+    match reply {
+        qorkv_proto::Reply::Simple(s) => serde_json::Value::String(s),
+        qorkv_proto::Reply::Integer(i) => serde_json::Value::Number(i.into()),
+        qorkv_proto::Reply::Bulk(b) => {
+            serde_json::Value::String(String::from_utf8_lossy(&b).into_owned())
+        }
+        qorkv_proto::Reply::Nil => serde_json::Value::Null,
+        qorkv_proto::Reply::Array(items) => {
+            serde_json::Value::Array(items.into_iter().map(reply_to_json).collect())
+        }
+        qorkv_proto::Reply::Error(e) => json!({ "error": e }),
     }
 }
