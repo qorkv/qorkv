@@ -1219,5 +1219,117 @@ async fn v213_hash_field_ttl_fencing_locks_memory_usage_slowlog() {
     let n = cli.read(&mut buf).await.unwrap();
     assert_eq!(&buf[..n], b":1\r\n");
 
+    // 6. Valkey 9.2 Path Hash (QOR.PATH.SET / MATCH / PREFIX / DEL)
+    cli.write_all(&resp_cmd(&[
+        "QOR.PATH.SET",
+        "routes",
+        "/tr/elektronik",
+        "ttl=120",
+    ]))
+    .await
+    .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    assert_eq!(&buf[..n], b":1\r\n");
+
+    cli.write_all(&resp_cmd(&[
+        "QOR.PATH.SET",
+        "routes",
+        "/tr/elektronik/telefon",
+        "ttl=60",
+    ]))
+    .await
+    .unwrap();
+    let _ = cli.read(&mut buf).await.unwrap();
+
+    cli.write_all(&resp_cmd(&[
+        "QOR.PATH.MATCH",
+        "routes",
+        "/tr/elektronik/telefon/iphone-16",
+    ]))
+    .await
+    .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    let pmatch = String::from_utf8_lossy(&buf[..n]);
+    assert!(pmatch.contains("/tr/elektronik/telefon"));
+    assert!(pmatch.contains("ttl=60"));
+
+    cli.write_all(&resp_cmd(&[
+        "QOR.PATH.PREFIX",
+        "routes",
+        "/tr/elektronik",
+        "LIMIT",
+        "10",
+    ]))
+    .await
+    .unwrap();
+    let n = cli.read(&mut buf).await.unwrap();
+    assert!(String::from_utf8_lossy(&buf[..n]).starts_with("*2\r\n"));
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn v214_serverless_http_rest_cmd_and_pipeline() {
+    let dir = std::env::temp_dir().join(format!("qorkv_v214_rest_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+
+    let engine = Arc::new(
+        QorkvEngine::new(EngineConfig {
+            shards: 8,
+            disk_dir: dir.clone(),
+            enable_wal: false,
+            tenants: vec![TenantConfig {
+                id: 1,
+                name: "edge_shop".to_string(),
+                token: "edge-secret-tok".to_string(),
+                ram_limit_bytes: 8 * 1024 * 1024,
+                disk_limit_bytes: 16 * 1024 * 1024,
+                max_qps: 50_000,
+                encrypt_at_rest: false,
+                encryption_key_hex: None,
+                users: vec![],
+            }],
+        })
+        .unwrap(),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(qorkv_server::serve_metrics_listener(
+        Arc::clone(&engine),
+        listener,
+    ));
+
+    // 1. POST /api/v1/cmd (SET via Serverless HTTP REST)
+    let body = r#"["SET","edge:sku:42","199.90"]"#;
+    let req = format!(
+        "POST /api/v1/cmd HTTP/1.1\r\nHost: 127.0.0.1\r\nX-QorKV-Tenant: edge_shop\r\nAuthorization: Bearer edge-secret-tok\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        body.len(),
+        body
+    );
+    let mut s = TcpStream::connect(addr).await.unwrap();
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut resp = Vec::new();
+    let _ = tokio::io::AsyncReadExt::read_to_end(&mut s, &mut resp).await;
+    let text = String::from_utf8_lossy(&resp);
+    assert!(text.contains("200 OK"), "unexpected response: {text}");
+    assert!(text.contains("\"result\":\"OK\""));
+
+    // 2. POST /api/v1/pipeline (multi-command batch in 1 HTTP RTT)
+    let pbody = r#"[["GET","edge:sku:42"],["QOR.PATH.SET","nav","/shop/shoes","cat_shoes"],["QOR.PATH.MATCH","nav","/shop/shoes/nike"]]"#;
+    let preq = format!(
+        "POST /api/v1/pipeline HTTP/1.1\r\nHost: 127.0.0.1\r\nX-QorKV-Tenant: edge_shop\r\nAuthorization: Bearer edge-secret-tok\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+        pbody.len(),
+        pbody
+    );
+    let mut s2 = TcpStream::connect(addr).await.unwrap();
+    s2.write_all(preq.as_bytes()).await.unwrap();
+    let mut resp2 = Vec::new();
+    let _ = tokio::io::AsyncReadExt::read_to_end(&mut s2, &mut resp2).await;
+    let text2 = String::from_utf8_lossy(&resp2);
+    assert!(text2.contains("200 OK"));
+    assert!(text2.contains("199.90"));
+    assert!(text2.contains("cat_shoes"));
+
     let _ = std::fs::remove_dir_all(&dir);
 }

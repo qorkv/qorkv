@@ -108,6 +108,7 @@ pub(crate) struct TenantRuntime {
     pub(crate) locks: Mutex<crate::locks::DistributedLockStore>,
     pub(crate) slowlog: Mutex<crate::slowlog::SlowLog>,
     pub(crate) agent_memory: RwLock<crate::agent_memory::AgentMemoryStore>,
+    pub(crate) path_hash: RwLock<crate::path_hash::PathHashStore>,
     /// Optional per-field TTL map for Redis 8 / Valkey 9 `HEXPIRE` / `HSETEX` / `HGETEX`.
     /// Only checked when `has_hash_field_ttls` is true (zero overhead on standard hashes).
     pub(crate) hash_field_ttls: RwLock<HashFieldTtlMap>,
@@ -179,6 +180,7 @@ impl QorkvEngine {
                     locks: Mutex::new(crate::locks::DistributedLockStore::default()),
                     slowlog: Mutex::new(crate::slowlog::SlowLog::default()),
                     agent_memory: RwLock::new(crate::agent_memory::AgentMemoryStore::default()),
+                    path_hash: RwLock::new(crate::path_hash::PathHashStore::default()),
                     hash_field_ttls: RwLock::new(HashMap::new()),
                     has_hash_field_ttls: AtomicBool::new(false),
                 },
@@ -1359,6 +1361,65 @@ impl QorkvEngine {
             .write()
             .map_err(|_| CoreError::Io(std::io::Error::other("agent_memory lock poisoned")))?;
         Ok(store.forget(agent_id, mem_id))
+    }
+
+    pub fn path_set(
+        &self,
+        tenant: TenantId,
+        ns: &str,
+        path: &str,
+        value: Vec<u8>,
+    ) -> Result<bool, CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut store = rt
+            .path_hash
+            .write()
+            .map_err(|_| CoreError::Io(std::io::Error::other("path_hash lock poisoned")))?;
+        store.set(ns, path, value)
+    }
+
+    pub fn path_match(
+        &self,
+        tenant: TenantId,
+        ns: &str,
+        query_path: &str,
+    ) -> Result<Option<(String, Vec<u8>)>, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let store = rt
+            .path_hash
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("path_hash lock poisoned")))?;
+        Ok(store.longest_match(ns, query_path))
+    }
+
+    pub fn path_prefix(
+        &self,
+        tenant: TenantId,
+        ns: &str,
+        prefix: &str,
+        limit: usize,
+    ) -> Result<Vec<(String, Vec<u8>)>, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let store = rt
+            .path_hash
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("path_hash lock poisoned")))?;
+        Ok(store.prefix_search(ns, prefix, limit))
+    }
+
+    pub fn path_del(&self, tenant: TenantId, ns: &str, path: &str) -> Result<bool, CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut store = rt
+            .path_hash
+            .write()
+            .map_err(|_| CoreError::Io(std::io::Error::other("path_hash lock poisoned")))?;
+        Ok(store.del(ns, path))
     }
 
     pub fn hgetall(
