@@ -3,6 +3,18 @@
 All notable changes to **QorKV** will be documented in this file.
 Format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and [Semantic Versioning](https://semver.org/).
 
+## [2.13.0] - 2026-12-26
+### Added
+- **AI Agent 3-Tier Temporal Memory Engine (`QOR.MEM.ADD`, `RECALL`, `SUPERSEDE`, `TIMELINE`, `FORGET`):**
+  - Unifies working/episodic memory (optional TTL), semantic long-term recall (hybrid L2-normalized cosine vector + lexical + recency decay + tag/kind filtering), and temporal truth tracking (`QOR.MEM.SUPERSEDE` marks outdated facts with `superseded_by` so active `RECALL` never hallucinates stale facts while `TIMELINE` preserves full provenance; `QOR.MEM.FORGET` provides KVKK/GDPR hard erasure).
+- **Redis 8 / Valkey 9 Hash Field Expiration (`HEXPIRE`, `HTTL`, `HSETEX`, `HGETEX`, `HGETDEL`):**
+  - Per-field TTLs inside Hashes and atomic one-time OTP/token consumption via `HGETDEL`, with zero overhead on non-expiring hashes (`AtomicBool` fast-path guard).
+- **Zero-Lua Atomic Distributed Locks with Monotonic Fencing Tokens (`QOR.LOCK.ACQUIRE`, `RENEW`, `RELEASE`, `INFO`):**
+  - Prevents split-brain and stale-owner unlock races in flash sales, billing, and cron jobs in a single atomic command without Lua.
+- **Production Diagnostics (`MEMORY USAGE <key>`, `SLOWLOG GET|LEN|RESET`):**
+  - Zero-allocation `KeyRef` per-key RAM reporting and bounded per-tenant 128-entry Slowlog ring buffer.
+- **CI/CD Fix:** Fixed PyPI SDK staging (`/tmp/baipp/dist/*.whl` & `*.tar.gz` -> `dist/`) so all 7 official SDKs (PyPI, crates.io, npm, NuGet, RubyGems, Packagist, Go) publish cleanly on every release tag.
+
 ## [2.12.0] - 2026-12-26
 ### Added & Improved
 - **Zero-Allocation Hot Path (`10.76×` Faster TCP GET → `5,266,445 req/s`):**
