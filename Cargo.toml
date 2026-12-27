@@ -32,7 +32,7 @@ strip = "symbols"
 aes-gcm = "0.10"
 bytes = "1.7"
 clap = { version = "4.5", features = ["derive"] }
-hashbrown = "0.15"
+hashbrown = "0.17"
 lz4_flex = "0.11"
 rand = "0.8"
 rmp-serde = "1.3"
