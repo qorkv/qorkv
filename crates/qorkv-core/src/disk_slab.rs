@@ -2,7 +2,7 @@ use crate::value::DiskPointer;
 use crate::CoreError;
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
-use rand::RngCore;
+use rand::Rng;
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -140,7 +140,7 @@ impl WarmDiskSlab {
         let file_id = guard.file_id;
         let (to_write, encrypted) = if let Some(ref cipher) = guard.active_cipher {
             let mut nonce_bytes = [0u8; NONCE_LEN];
-            rand::thread_rng().fill_bytes(&mut nonce_bytes);
+            rand::rng().fill_bytes(&mut nonce_bytes);
             let nonce = Nonce::from_slice(&nonce_bytes);
             let ciphertext = cipher
                 .encrypt(nonce, payload)
@@ -276,7 +276,7 @@ impl WarmDiskSlab {
                     .decrypt(Nonce::from_slice(&raw[..NONCE_LEN]), &raw[NONCE_LEN..])
                     .map_err(|e| CoreError::Crypto(e.to_string()))?;
                 let mut new_nonce = [0u8; NONCE_LEN];
-                rand::thread_rng().fill_bytes(&mut new_nonce);
+                rand::rng().fill_bytes(&mut new_nonce);
                 let ct = nc
                     .encrypt(Nonce::from_slice(&new_nonce), plain.as_slice())
                     .map_err(|e| CoreError::Crypto(e.to_string()))?;
@@ -373,7 +373,7 @@ impl WarmDiskSlab {
             };
 
             let mut new_nonce = [0u8; NONCE_LEN];
-            rand::thread_rng().fill_bytes(&mut new_nonce);
+            rand::rng().fill_bytes(&mut new_nonce);
             let ct = new_cipher
                 .encrypt(Nonce::from_slice(&new_nonce), plain.as_slice())
                 .map_err(|e| CoreError::Crypto(e.to_string()))?;
