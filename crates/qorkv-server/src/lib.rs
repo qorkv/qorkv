@@ -2071,6 +2071,79 @@ pub(crate) fn execute_command_with_broker(
                         Err(e) => Reply::Error(format!("ERR {e}")),
                     }
                 }
+                Command::QorRingAdd {
+                    ring,
+                    node,
+                    weight,
+                    vnodes,
+                    zone,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&ring]) {
+                        return err;
+                    }
+                    match engine.ring_add(tid, &ring, &node, weight, vnodes, zone) {
+                        Ok(placed) => Reply::Integer(placed as i64),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorRingRemove { ring, node } => {
+                    if let Some(err) = check_rbac(principal, Permission::Write, &[&ring]) {
+                        return err;
+                    }
+                    match engine.ring_remove(tid, &ring, &node) {
+                        Ok(removed) => Reply::Integer(if removed { 1 } else { 0 }),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorRingRoute {
+                    ring,
+                    key,
+                    replicas,
+                    use_hrw,
+                    rack_aware,
+                } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&ring]) {
+                        return err;
+                    }
+                    let algo = if use_hrw {
+                        qorkv_core::hash_ring::RingAlgorithm::Hrw
+                    } else {
+                        qorkv_core::hash_ring::RingAlgorithm::Ring
+                    };
+                    match engine.ring_route(tid, &ring, &key, replicas, algo, rack_aware) {
+                        Ok(nodes) => Reply::Array(
+                            nodes
+                                .into_iter()
+                                .map(|n| Reply::Bulk(n.into_bytes()))
+                                .collect(),
+                        ),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
+                Command::QorRingNodes { ring } => {
+                    if let Some(err) = check_rbac(principal, Permission::Read, &[&ring]) {
+                        return err;
+                    }
+                    match engine.ring_nodes(tid, &ring) {
+                        Ok(nodes) => Reply::Array(
+                            nodes
+                                .into_iter()
+                                .map(|info| {
+                                    Reply::Array(vec![
+                                        Reply::Bulk(info.node_id.into_bytes()),
+                                        Reply::Integer(info.weight as i64),
+                                        Reply::Integer(info.vnodes as i64),
+                                        match info.zone {
+                                            Some(z) => Reply::Bulk(z.into_bytes()),
+                                            None => Reply::Nil,
+                                        },
+                                    ])
+                                })
+                                .collect(),
+                        ),
+                        Err(e) => Reply::Error(format!("ERR {e}")),
+                    }
+                }
                 Command::ClientTracking { enabled, prefix } => {
                     if let Some(ref p) = prefix {
                         if let Some(err) = check_rbac(principal, Permission::Read, &[p.as_str()]) {

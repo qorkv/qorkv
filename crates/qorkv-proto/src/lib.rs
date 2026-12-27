@@ -625,6 +625,27 @@ pub enum Command {
     Discard,
     FlushDb,
     Info,
+    QorRingAdd {
+        ring: String,
+        node: String,
+        weight: u32,
+        vnodes: u32,
+        zone: Option<String>,
+    },
+    QorRingRemove {
+        ring: String,
+        node: String,
+    },
+    QorRingRoute {
+        ring: String,
+        key: String,
+        replicas: usize,
+        use_hrw: bool,
+        rack_aware: bool,
+    },
+    QorRingNodes {
+        ring: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

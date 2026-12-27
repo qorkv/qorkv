@@ -109,6 +109,7 @@ pub(crate) struct TenantRuntime {
     pub(crate) slowlog: Mutex<crate::slowlog::SlowLog>,
     pub(crate) agent_memory: RwLock<crate::agent_memory::AgentMemoryStore>,
     pub(crate) path_hash: RwLock<crate::path_hash::PathHashStore>,
+    pub(crate) hash_rings: RwLock<crate::hash_ring::HashRingStore>,
     /// Optional per-field TTL map for Redis 8 / Valkey 9 `HEXPIRE` / `HSETEX` / `HGETEX`.
     /// Only checked when `has_hash_field_ttls` is true (zero overhead on standard hashes).
     pub(crate) hash_field_ttls: RwLock<HashFieldTtlMap>,
@@ -181,6 +182,7 @@ impl QorkvEngine {
                     slowlog: Mutex::new(crate::slowlog::SlowLog::default()),
                     agent_memory: RwLock::new(crate::agent_memory::AgentMemoryStore::default()),
                     path_hash: RwLock::new(crate::path_hash::PathHashStore::default()),
+                    hash_rings: RwLock::new(crate::hash_ring::HashRingStore::default()),
                     hash_field_ttls: RwLock::new(HashMap::new()),
                     has_hash_field_ttls: AtomicBool::new(false),
                 },
@@ -1420,6 +1422,73 @@ impl QorkvEngine {
             .write()
             .map_err(|_| CoreError::Io(std::io::Error::other("path_hash lock poisoned")))?;
         Ok(store.del(ns, path))
+    }
+
+    pub fn ring_add(
+        &self,
+        tenant: TenantId,
+        ring_name: &str,
+        node_id: &str,
+        weight: u32,
+        vnodes: u32,
+        zone: Option<String>,
+    ) -> Result<u32, CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut store = rt
+            .hash_rings
+            .write()
+            .map_err(|_| CoreError::Io(std::io::Error::other("hash_rings lock poisoned")))?;
+        Ok(store.add_node(tenant, ring_name, node_id, weight, vnodes, zone))
+    }
+
+    pub fn ring_remove(
+        &self,
+        tenant: TenantId,
+        ring_name: &str,
+        node_id: &str,
+    ) -> Result<bool, CoreError> {
+        self.ensure_writable()?;
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let mut store = rt
+            .hash_rings
+            .write()
+            .map_err(|_| CoreError::Io(std::io::Error::other("hash_rings lock poisoned")))?;
+        Ok(store.remove_node(tenant, ring_name, node_id))
+    }
+
+    pub fn ring_route(
+        &self,
+        tenant: TenantId,
+        ring_name: &str,
+        key: &str,
+        replicas: usize,
+        algo: crate::hash_ring::RingAlgorithm,
+        rack_aware: bool,
+    ) -> Result<Vec<String>, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let store = rt
+            .hash_rings
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("hash_rings lock poisoned")))?;
+        Ok(store.route(tenant, ring_name, key, replicas, algo, rack_aware))
+    }
+
+    pub fn ring_nodes(
+        &self,
+        tenant: TenantId,
+        ring_name: &str,
+    ) -> Result<Vec<crate::hash_ring::RingNodeInfo>, CoreError> {
+        self.auth.check_rate_limit(tenant)?;
+        let rt = self.tenant_rt(tenant)?;
+        let store = rt
+            .hash_rings
+            .read()
+            .map_err(|_| CoreError::Io(std::io::Error::other("hash_rings lock poisoned")))?;
+        Ok(store.nodes(tenant, ring_name))
     }
 
     pub fn hgetall(

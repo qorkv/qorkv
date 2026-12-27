@@ -13,6 +13,7 @@ pub mod engine_v2;
 pub mod engine_v3;
 pub mod functions;
 pub mod geo;
+pub mod hash_ring;
 pub mod hll;
 pub mod hnsw;
 pub mod inline_key;

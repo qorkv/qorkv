@@ -57,6 +57,10 @@ pub struct PgListenerConfig {
     /// Optional list of PostgreSQL Read-Replica `host:port` endpoints for Read/Write Split (auto Primary failback).
     #[serde(default)]
     pub read_replicas: Vec<String>,
+    /// Replica selection strategy: `"round_robin"` (default), `"consistent_hash"` (vnode ring),
+    /// or `"rendezvous"` / `"hrw"` (Highest Random Weight, zero-vnode uniform spread).
+    #[serde(default)]
+    pub replica_strategy: String,
     /// Optional PostgreSQL username for Read-Replica authentication (defaults to client's StartupMessage user).
     #[serde(default)]
     pub replica_user: Option<String>,
