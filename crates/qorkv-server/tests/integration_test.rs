@@ -306,7 +306,7 @@ async fn v06_tls13_encrypted_transport_and_pipelined_batch_resp() {
     // Generate ephemeral self-signed localhost TLS certificate in memory
     let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
     let cert_der: CertificateDer<'static> = certified.cert.der().clone();
-    let key_der = PrivateKeyDer::try_from(certified.key_pair.serialize_der()).unwrap();
+    let key_der = PrivateKeyDer::try_from(certified.signing_key.serialize_der()).unwrap();
 
     let acceptor =
         qorkv_server::tls::build_tls_acceptor_from_der(vec![cert_der.clone()], key_der, None)

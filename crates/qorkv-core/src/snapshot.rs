@@ -1,7 +1,7 @@
 use crate::CoreError;
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
-use rand::RngCore;
+use rand::Rng;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::fs::{self, File, OpenOptions};
@@ -80,7 +80,7 @@ impl SnapshotStore {
                 let plain =
                     rmp_serde::to_vec(entry).map_err(|e| CoreError::Codec(e.to_string()))?;
                 let mut nonce_bytes = [0u8; 12];
-                rand::thread_rng().fill_bytes(&mut nonce_bytes);
+                rand::rng().fill_bytes(&mut nonce_bytes);
                 let ciphertext = cipher
                     .encrypt(Nonce::from_slice(&nonce_bytes), plain.as_slice())
                     .map_err(|e| CoreError::Crypto(e.to_string()))?;
