@@ -441,9 +441,29 @@ async fn execute_pg_read_with_replica_fallback(
             let password = cfg.replica_password.as_deref();
             let db = cfg.replica_database.as_deref().or(client_db);
             let n = cfg.read_replicas.len();
-            let start = replica_rr.fetch_add(1, Ordering::Relaxed) % n;
-            for offset in 0..n {
-                let addr = &cfg.read_replicas[(start + offset) % n];
+            let ordered_replicas: Vec<String> = match cfg
+                .replica_strategy
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "consistent_hash" | "consistent" | "ring" => {
+                    let key = db.unwrap_or(&cfg.tenant);
+                    qorkv_core::hash_ring::ConsistentHashRing::from_nodes(&cfg.read_replicas, 64)
+                        .route(key, n, qorkv_core::hash_ring::RingAlgorithm::Ring, false)
+                }
+                "rendezvous" | "hrw" => {
+                    let key = db.unwrap_or(&cfg.tenant);
+                    qorkv_core::hash_ring::ConsistentHashRing::from_nodes(&cfg.read_replicas, 1)
+                        .route(key, n, qorkv_core::hash_ring::RingAlgorithm::Hrw, false)
+                }
+                _ => {
+                    let start = replica_rr.fetch_add(1, Ordering::Relaxed) % n;
+                    (0..n)
+                        .map(|offset| cfg.read_replicas[(start + offset) % n].clone())
+                        .collect()
+                }
+            };
+            for addr in &ordered_replicas {
                 match connect_and_authenticate_pg_replica(addr, user, password, db).await {
                     Ok(stream) => {
                         *replica_conn = Some(stream);

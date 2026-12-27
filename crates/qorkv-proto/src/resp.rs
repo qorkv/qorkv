@@ -2310,6 +2310,118 @@ fn parse_args(args: Vec<Vec<u8>>) -> Result<Command, ProtoError> {
                 topic: as_str(&args[1])?,
             })
         }
+        "QOR.RING.ADD" => {
+            // QOR.RING.ADD <ring> <node> [WEIGHT w] [VNODES v] [ZONE az]
+            if args.len() < 3 {
+                return Err(ProtoError::WrongArity("QOR.RING.ADD".to_string()));
+            }
+            let ring = as_str(&args[1])?;
+            let node = as_str(&args[2])?;
+            let mut weight: u32 = 1;
+            let mut vnodes: u32 = 128;
+            let mut zone: Option<String> = None;
+            let mut i = 3;
+            while i < args.len() {
+                let opt = as_str(&args[i])?.to_ascii_uppercase();
+                match opt.as_str() {
+                    "WEIGHT" if i + 1 < args.len() => {
+                        weight = as_str(&args[i + 1])?
+                            .parse::<u32>()
+                            .map_err(|_| ProtoError::Malformed("invalid WEIGHT".to_string()))?;
+                        i += 2;
+                    }
+                    "VNODES" if i + 1 < args.len() => {
+                        vnodes = as_str(&args[i + 1])?
+                            .parse::<u32>()
+                            .map_err(|_| ProtoError::Malformed("invalid VNODES".to_string()))?;
+                        i += 2;
+                    }
+                    "ZONE" | "RACK" if i + 1 < args.len() => {
+                        zone = Some(as_str(&args[i + 1])?);
+                        i += 2;
+                    }
+                    _ => return Err(ProtoError::Malformed(format!("unknown option {opt}"))),
+                }
+            }
+            Ok(Command::QorRingAdd {
+                ring,
+                node,
+                weight,
+                vnodes,
+                zone,
+            })
+        }
+        "QOR.RING.REMOVE" => {
+            if args.len() != 3 {
+                return Err(ProtoError::WrongArity("QOR.RING.REMOVE".to_string()));
+            }
+            Ok(Command::QorRingRemove {
+                ring: as_str(&args[1])?,
+                node: as_str(&args[2])?,
+            })
+        }
+        "QOR.RING.ROUTE" => {
+            // QOR.RING.ROUTE <ring> <key> [replicas | REPLICAS n] [ALGO RING|HRW] [RACK_AWARE]
+            if args.len() < 3 {
+                return Err(ProtoError::WrongArity("QOR.RING.ROUTE".to_string()));
+            }
+            let mut replicas: usize = 1;
+            let mut use_hrw = false;
+            let mut rack_aware = false;
+            let mut i = 3;
+            while i < args.len() {
+                let tok = as_str(&args[i])?;
+                let upper = tok.to_ascii_uppercase();
+                match upper.as_str() {
+                    "REPLICAS" if i + 1 < args.len() => {
+                        replicas = as_str(&args[i + 1])?
+                            .parse::<usize>()
+                            .map_err(|_| ProtoError::Malformed("invalid replicas".to_string()))?;
+                        i += 2;
+                    }
+                    "ALGO" if i + 1 < args.len() => {
+                        let a = as_str(&args[i + 1])?.to_ascii_uppercase();
+                        use_hrw = match a.as_str() {
+                            "HRW" | "RENDEZVOUS" => true,
+                            "RING" | "CONSISTENT" => false,
+                            _ => return Err(ProtoError::Malformed(format!("unknown ALGO {a}"))),
+                        };
+                        i += 2;
+                    }
+                    "HRW" | "RENDEZVOUS" => {
+                        use_hrw = true;
+                        i += 1;
+                    }
+                    "RACK_AWARE" | "ZONE_AWARE" => {
+                        rack_aware = true;
+                        i += 1;
+                    }
+                    _ => {
+                        if let Ok(n) = tok.parse::<usize>() {
+                            replicas = n;
+                            i += 1;
+                        } else {
+                            return Err(ProtoError::Malformed(format!("unknown option {tok}")));
+                        }
+                    }
+                }
+            }
+            Ok(Command::QorRingRoute {
+                ring: as_str(&args[1])?,
+                key: as_str(&args[2])?,
+                replicas,
+                use_hrw,
+                rack_aware,
+            })
+        }
+        "QOR.RING.NODES" => {
+            if args.len() != 2 {
+                return Err(ProtoError::WrongArity("QOR.RING.NODES".to_string()));
+            }
+            Ok(Command::QorRingNodes {
+                ring: as_str(&args[1])?,
+            })
+        }
         "SUBSCRIBE" => {
             if args.len() < 2 {
                 return Err(ProtoError::WrongArity("SUBSCRIBE".to_string()));

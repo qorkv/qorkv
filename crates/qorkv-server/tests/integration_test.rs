@@ -1315,8 +1315,8 @@ async fn v214_serverless_http_rest_cmd_and_pipeline() {
     assert!(text.contains("200 OK"), "unexpected response: {text}");
     assert!(text.contains("\"result\":\"OK\""));
 
-    // 2. POST /api/v1/pipeline (multi-command batch in 1 HTTP RTT)
-    let pbody = r#"[["GET","edge:sku:42"],["QOR.PATH.SET","nav","/shop/shoes","cat_shoes"],["QOR.PATH.MATCH","nav","/shop/shoes/nike"]]"#;
+    // 2. POST /api/v1/pipeline (multi-command batch in 1 HTTP RTT, including Path Hash & QOR.RING HRW/Rack-Aware)
+    let pbody = r#"[["GET","edge:sku:42"],["QOR.PATH.SET","nav","/shop/shoes","cat_shoes"],["QOR.PATH.MATCH","nav","/shop/shoes/nike"],["QOR.RING.ADD","cdn","edge-1","WEIGHT","1","ZONE","az-a"],["QOR.RING.ADD","cdn","edge-2","WEIGHT","2","ZONE","az-b"],["QOR.RING.ROUTE","cdn","user:42","REPLICAS","2","ALGO","HRW","RACK_AWARE"]]"#;
     let preq = format!(
         "POST /api/v1/pipeline HTTP/1.1\r\nHost: 127.0.0.1\r\nX-QorKV-Tenant: edge_shop\r\nAuthorization: Bearer edge-secret-tok\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
         pbody.len(),
@@ -1330,6 +1330,7 @@ async fn v214_serverless_http_rest_cmd_and_pipeline() {
     assert!(text2.contains("200 OK"));
     assert!(text2.contains("199.90"));
     assert!(text2.contains("cat_shoes"));
+    assert!(text2.contains("edge-1") && text2.contains("edge-2"));
 
     let _ = std::fs::remove_dir_all(&dir);
 }

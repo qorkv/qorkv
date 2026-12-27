@@ -74,6 +74,10 @@ pub struct MysqlListenerConfig {
     /// and automatically fail back to `upstream_addr` (Primary) if a replica is unavailable.
     #[serde(default)]
     pub read_replicas: Vec<String>,
+    /// Replica selection strategy: `"round_robin"` (default), `"consistent_hash"` (vnode ring),
+    /// or `"rendezvous"` / `"hrw"` (Highest Random Weight, zero-vnode uniform spread).
+    #[serde(default)]
+    pub replica_strategy: String,
     /// Optional MySQL username for Read-Replica authentication (defaults to client's username).
     #[serde(default)]
     pub replica_user: Option<String>,
