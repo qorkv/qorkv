@@ -1,7 +1,7 @@
 # QorKV — Core Key-Value Engine
 
 [![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18685/badge)](https://www.bestpractices.dev/projects/18685)
-[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/qorkv/qorkv/badge)](https://scorecard.dev/viewer/?uri=github.com/qorkv/qorkv)
+[![OpenSSF Scorecard](https://img.shields.io/ossf-scorecard/github.com/qorkv/qorkv?label=openssf%20scorecard&style=flat)](https://scorecard.dev/viewer/?uri=github.com/qorkv/qorkv)
 
 **Website:** [https://qorkv.com](https://qorkv.com) · **GitHub:** [github.com/qorkv/qorkv](https://github.com/qorkv/qorkv)
 
